@@ -1,5 +1,12 @@
 # Registro de Cambios (Changelog) — SIGED
 
+## [Sin publicar] — Auditoría de estabilidad y validación documental
+- **Instalación reproducible**: Sincronizado `package-lock.json` con `package.json`; `npm ci` fallaba por dependencias opcionales multiplataforma ausentes del lock.
+- **CI Windows x64**: Se propone fijar el runner a Windows Server 2022 y Visual Studio 2022. El último flujo publicado falló durante `npm ci`: node-gyp detectó la instalación VS 18 como versión `undefined` y no pudo compilar `better-sqlite3`. El nuevo workflow aún requiere ejecución en GitHub Actions.
+- **Matriz de aplicabilidad**: Las reglas precargadas ahora se conservan como pendientes e inactivas hasta cotejarse con las copias controladas de EPA000018 Rev. 26 y anexos. Las instalaciones existentes no tienen sus estados almacenados sobrescritos; las reglas y checklists históricos sin referencia de fuente se proyectan como pendientes y no generan requisitos nuevos.
+- **Plantillas generadas**: FOR-LAB-01 y E000001 generadas por SIGED quedan pendientes de validación. La generación requiere registrar la referencia del formato institucional cotejado; la migración marca como pendiente únicamente las plantillas identificadas por sus nombres de archivo base generados.
+- **Pruebas**: Añadidas comprobaciones de que reglas pendientes no generan checklist y que una plantilla local generada no aparece como validada.
+
 ## [2.1.0] — 2026-12-10
 ### Auditoría de segunda etapa, CI reproducible y endurecimiento portable
 - **GitHub Actions y dependencias reproducibles**: Agregado `package-lock.json` compatible con `package.json`, actualizado `esbuild` (`0.28.2`) para resolver conflicto opcional con `vite`, corregido versionado del workflow (sin sobrescribir `2.1.0` con `main`), agregado script `"test": "tsx tests/siged.test.ts"` y añadida verificación aislada E2E real del paquete Windows x64 (`runtime/node.exe`, `better_sqlite3.node`, `/api/health`, alta de equipo, respaldo SQLite, rechazo de apagado sin token y persistencia tras reinicio).

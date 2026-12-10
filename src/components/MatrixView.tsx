@@ -111,6 +111,7 @@ export function MatrixView({
     frecuencia_dias: '',
     condicion_aplicabilidad: '',
     base_normativa: '',
+    referencia_fuente: '',
     observaciones: '',
     sincronizar_equipos: false,
   });
@@ -221,6 +222,7 @@ export function MatrixView({
       frecuencia_dias: rule.frecuencia_dias ? String(rule.frecuencia_dias) : '',
       condicion_aplicabilidad: rule.condicion_aplicabilidad,
       base_normativa: rule.base_normativa,
+      referencia_fuente: rule.referencia_fuente,
       observaciones: rule.observaciones,
       sincronizar_equipos: false,
     });
@@ -240,6 +242,7 @@ export function MatrixView({
           frecuencia_dias: ruleForm.frecuencia_dias ? Number(ruleForm.frecuencia_dias) : null,
           condicion_aplicabilidad: ruleForm.condicion_aplicabilidad,
           base_normativa: ruleForm.base_normativa,
+          referencia_fuente: ruleForm.referencia_fuente,
           observaciones: ruleForm.observaciones,
           sincronizar_equipos: ruleForm.sincronizar_equipos,
         },
@@ -524,6 +527,9 @@ export function MatrixView({
                       </td>
                       <td className="py-3 px-4 text-xs text-slate-600">
                         <div>{rule.base_normativa}</div>
+                        {rule.referencia_fuente && (
+                          <div className="text-[11px] text-slate-500 mt-0.5">Fuente: {rule.referencia_fuente}</div>
+                        )}
                         {rule.observaciones ? (
                           <div className="text-[11px] text-slate-400 mt-0.5 max-w-[200px] truncate" title={rule.observaciones}>
                             {rule.observaciones}
@@ -961,6 +967,22 @@ export function MatrixView({
                     onChange={(e) => setRuleForm({ ...ruleForm, base_normativa: e.target.value })}
                     className="w-full px-3 py-2 text-sm border border-slate-300 rounded"
                   />
+                </div>
+
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Referencia de la fuente controlada *
+                  </label>
+                  <input
+                    type="text"
+                    value={ruleForm.referencia_fuente}
+                    onChange={(e) => setRuleForm({ ...ruleForm, referencia_fuente: e.target.value })}
+                    placeholder="Procedimiento, revisión y numeral/página/anexo cotejado"
+                    className="w-full px-3 py-2 text-sm border border-slate-300 rounded"
+                  />
+                  <p className="mt-1 text-[11px] text-slate-500">
+                    Obligatoria para activar la regla. No escriba una referencia que no haya cotejado.
+                  </p>
                 </div>
 
                 <div className="sm:col-span-2">

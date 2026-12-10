@@ -47,6 +47,7 @@ export function GeneratorView({
   const [userFields, setUserFields] = useState<Record<string, string>>({});
   const [generating, setGenerating] = useState(false);
   const [validatingTpl, setValidatingTpl] = useState(false);
+  const [validationReference, setValidationReference] = useState('');
   const [lastResult, setLastResult] = useState<{
     document: DocumentRecord;
     warnings: string[];
@@ -93,6 +94,10 @@ export function GeneratorView({
   );
 
   useEffect(() => {
+    setValidationReference(activeTemplate?.referencia_validacion || '');
+  }, [activeTemplate?.id, activeTemplate?.referencia_validacion]);
+
+  useEffect(() => {
     if (!activeTemplate || !activeEquipment) return;
     setTituloDocumento(`${activeTemplate.nombre} — ${activeEquipment.codigo_interno}`);
     const initial: Record<string, string> = {};
@@ -129,13 +134,17 @@ export function GeneratorView({
 
   async function handleToggleTemplateValidation() {
     if (!activeTemplate) return;
-    setValidatingTpl(true);
     const nextState =
       activeTemplate.estado_validacion === 'Validada' ? 'Pendiente de validación' : 'Validada';
+    if (nextState === 'Validada' && validationReference.trim().length < 5) {
+      onNotify('Indique la referencia del formato institucional cotejado.', 'error');
+      return;
+    }
+    setValidatingTpl(true);
     try {
       await apiRequest(`/templates/${activeTemplate.id}/validate`, {
         method: 'PATCH',
-        body: { estado_validacion: nextState },
+        body: { estado_validacion: nextState, referencia_validacion: validationReference.trim() },
       });
       await onRefresh();
       onNotify(`Plantilla ${activeTemplate.codigo_documental} marcada como "${nextState}".`);
@@ -497,6 +506,8 @@ export function GeneratorView({
                     type="submit"
                     disabled={
                       generating ||
+                      activeTemplate.estado_validacion !== 'Validada' ||
+                      !activeTemplate.referencia_validacion.trim() ||
                       !activeTemplate.integridad_verificada ||
                       !activeEquipment
                     }
@@ -508,6 +519,11 @@ export function GeneratorView({
                         ? 'Generar planilla Excel (.xlsx)'
                         : 'Generar documento Word (.docx)'}
                   </button>
+                )}
+                {activeTemplate.estado_validacion !== 'Validada' && (
+                  <p className="w-full text-xs text-amber-700">
+                    Coteje esta plantilla con el formato institucional y registre su fuente antes de generar documentos.
+                  </p>
                 )}
               </div>
             )}
@@ -547,6 +563,21 @@ export function GeneratorView({
                     : 'Marcar plantilla validada'}
                 </button>
               </div>
+              {activeTemplate.referencia_validacion && (
+                <p className="text-xs text-slate-600">Fuente cotejada: {activeTemplate.referencia_validacion}</p>
+              )}
+              {activeTemplate.estado_validacion !== 'Validada' && (
+                <label className="block text-xs text-slate-600">
+                  Referencia del formato institucional cotejado
+                  <input
+                    value={validationReference}
+                    onChange={(event) => setValidationReference(event.target.value)}
+                    maxLength={300}
+                    placeholder="Código, revisión y ubicación de la fuente controlada"
+                    className="mt-2 w-full rounded border border-slate-300 px-2 py-1.5 text-sm"
+                  />
+                </label>
+              )}
             </div>
 
             <div className="p-6 space-y-5 text-xs flex-1 overflow-y-auto">

@@ -998,6 +998,7 @@ function createApiRouter(options: {
         'Pendiente de validación',
       ]),
       regla_activa: z.boolean(),
+      referencia_fuente: z.string().trim().max(300).optional().default(''),
       frecuencia_texto: z.string().trim().min(2).max(160),
       frecuencia_dias: z.number().int().positive().max(3650).nullable().optional(),
       condicion_aplicabilidad: z.string().trim().min(2).max(300).optional(),
@@ -1022,6 +1023,10 @@ function createApiRouter(options: {
       parsed.data.estado_validacion !== 'Pendiente de validación' &&
       parsed.data.estado_validacion !== 'No aplica' &&
       parsed.data.regla_activa;
+    if (isActive && parsed.data.referencia_fuente.length < 12) {
+      res.status(400).json({ error: 'Registre la referencia exacta de la fuente controlada antes de activar esta regla.' });
+      return;
+    }
 
     db.prepare(`
       UPDATE applicability_rules
@@ -1031,6 +1036,7 @@ function createApiRouter(options: {
           frecuencia_dias = ?,
           condicion_aplicabilidad = ?,
           base_normativa = ?,
+          referencia_fuente = ?,
           observaciones = ?,
           actualizado_en = datetime('now')
       WHERE id = ?
@@ -1041,6 +1047,7 @@ function createApiRouter(options: {
       parsed.data.frecuencia_dias ?? null,
       parsed.data.condicion_aplicabilidad ?? existing.condicion_aplicabilidad,
       parsed.data.base_normativa ?? existing.base_normativa,
+      parsed.data.referencia_fuente || existing.referencia_fuente,
       parsed.data.observaciones ?? existing.observaciones,
       id
     );
@@ -1063,7 +1070,7 @@ function createApiRouter(options: {
       operacion: 'Actualización Matriz de Aplicabilidad EPA000018',
       entidad: 'Matriz EPA000018',
       elemento_afectado: `${existing.codigo_documento} (${existing.categoria_equipo})`,
-      detalle: `Estado: ${parsed.data.estado_validacion}. Activa: ${isActive ? 'Sí' : 'No'}. Frecuencia: ${parsed.data.frecuencia_texto}.`,
+      detalle: `Estado: ${parsed.data.estado_validacion}. Activa: ${isActive ? 'Sí' : 'No'}. Frecuencia: ${parsed.data.frecuencia_texto}. Fuente: ${parsed.data.referencia_fuente || existing.referencia_fuente || 'sin registrar'}.`,
     });
 
     res.json(hydrateApplicabilityRules(db).find((r) => r.id === id));
@@ -1086,6 +1093,7 @@ function createApiRouter(options: {
       frecuencia_texto: z.string().trim().min(2).max(160).default('Pendiente de validación'),
       frecuencia_dias: z.number().int().positive().max(3650).nullable().optional(),
       base_normativa: z.string().trim().max(180).default('EPA000018 Rev. 26'),
+      referencia_fuente: z.string().trim().max(300).optional().default(''),
       estado_validacion: z
         .enum(['Obligatorio', 'Condicional', 'Opcional', 'No aplica', 'Pendiente de validación'])
         .default('Pendiente de validación'),
@@ -1097,6 +1105,14 @@ function createApiRouter(options: {
       res.status(400).json({ error: parsed.error.issues[0]?.message || 'Regla inválida.' });
       return;
     }
+    if (
+      parsed.data.regla_activa &&
+      parsed.data.estado_validacion !== 'Pendiente de validación' &&
+      parsed.data.referencia_fuente.length < 12
+    ) {
+      res.status(400).json({ error: 'Registre la referencia exacta de la fuente controlada antes de activar esta regla.' });
+      return;
+    }
     const db = getDb();
     try {
       const info = db
@@ -1104,8 +1120,8 @@ function createApiRouter(options: {
           INSERT INTO applicability_rules (
             codigo_documento, nombre_documento, categoria_equipo, area_aplicacion,
             condicion_aplicabilidad, frecuencia_texto, frecuencia_dias, base_normativa,
-            plantilla_disponible, estado_validacion, regla_activa, observaciones
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)
+            plantilla_disponible, estado_validacion, regla_activa, referencia_fuente, observaciones
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)
         `)
         .run(
           parsed.data.codigo_documento.toUpperCase(),
@@ -1117,7 +1133,8 @@ function createApiRouter(options: {
           parsed.data.frecuencia_dias ?? null,
           parsed.data.base_normativa,
           parsed.data.estado_validacion,
-          parsed.data.regla_activa && parsed.data.estado_validacion !== 'Pendiente de validación' ? 1 : 0,
+          parsed.data.regla_activa && parsed.data.estado_validacion !== 'Pendiente de validación' && parsed.data.referencia_fuente.length >= 12 ? 1 : 0,
+          parsed.data.referencia_fuente,
           parsed.data.observaciones
         );
 
@@ -1128,7 +1145,7 @@ function createApiRouter(options: {
         operacion: 'Nueva regla en Matriz EPA000018',
         entidad: 'Matriz EPA000018',
         elemento_afectado: `${parsed.data.codigo_documento.toUpperCase()} · ${parsed.data.categoria_equipo}`,
-        detalle: `Condición: ${parsed.data.condicion_aplicabilidad}. Validación: ${parsed.data.estado_validacion}.`,
+        detalle: `Condición: ${parsed.data.condicion_aplicabilidad}. Validación: ${parsed.data.estado_validacion}. Fuente: ${parsed.data.referencia_fuente || 'sin registrar'}.`,
       });
 
       res.status(201).json(hydrateApplicabilityRules(db).find((r) => r.id === Number(info.lastInsertRowid)));
@@ -1532,6 +1549,7 @@ function createApiRouter(options: {
     }
     const schema = z.object({
       estado_validacion: z.enum(['Pendiente de validación', 'Validada']),
+      referencia_validacion: z.string().trim().max(300).optional().default(''),
     });
     const parsed = schema.safeParse(req.body);
     if (!parsed.success) {
@@ -1544,10 +1562,16 @@ function createApiRouter(options: {
       res.status(404).json({ error: 'Plantilla no encontrada.' });
       return;
     }
-    db.prepare('UPDATE word_templates SET estado_validacion = ? WHERE id = ?').run(
-      parsed.data.estado_validacion,
-      id
-    );
+    if (parsed.data.estado_validacion === 'Validada' && parsed.data.referencia_validacion.length < 5) {
+      res.status(400).json({ error: 'Indique la referencia del formato institucional cotejado antes de validar la plantilla.' });
+      return;
+    }
+    db.prepare(`
+      UPDATE word_templates
+      SET estado_validacion = ?,
+          referencia_validacion = CASE WHEN ? = '' THEN referencia_validacion ELSE ? END
+      WHERE id = ?
+    `).run(parsed.data.estado_validacion, parsed.data.referencia_validacion, parsed.data.referencia_validacion, id);
     const actor = getActor(req);
     recordAudit(db, {
       usuario: actor.auditUser,
@@ -1555,7 +1579,7 @@ function createApiRouter(options: {
       operacion: 'Validación de plantilla maestra',
       entidad: `Plantilla ${tpl.formato}`,
       elemento_afectado: `${tpl.codigo_documental} (${tpl.revision_institucional})`,
-      detalle: `Estado de validación actualizado a "${parsed.data.estado_validacion}".`,
+      detalle: `Estado de validación actualizado a "${parsed.data.estado_validacion}".${parsed.data.referencia_validacion ? ` Fuente cotejada: ${parsed.data.referencia_validacion}.` : ''}`,
     });
     res.json(hydrateWordTemplates(db).find((t) => t.id === id));
   });
@@ -1581,6 +1605,10 @@ function createApiRouter(options: {
     const tpl = hydrateWordTemplates(db).find((t) => t.id === parsed.data.template_id);
     if (!tpl) {
       res.status(404).json({ error: 'Plantilla institucional no encontrada.' });
+      return;
+    }
+    if (tpl.estado_validacion !== 'Validada' || !tpl.referencia_validacion.trim()) {
+      res.status(409).json({ error: 'La plantilla está pendiente de validación documental. Registre primero la fuente institucional cotejada.' });
       return;
     }
     const equipo = db.prepare('SELECT * FROM equipment WHERE id = ?').get(parsed.data.equipo_id) as Equipment | undefined;

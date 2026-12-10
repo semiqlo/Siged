@@ -14,7 +14,12 @@ permissions:
 jobs:
   verificar-y-compilar:
     name: Verificar, probar y empaquetar Windows x64 portátil
-    runs-on: windows-latest
+    # VS 2026 on windows-latest is not yet recognized by node-gyp's VS finder.
+    # Pin the runner with the VS 2022 toolchain required by better-sqlite3.
+    runs-on: windows-2022
+
+    env:
+      npm_config_msvs_version: '2022'
 
     steps:
       - name: Obtener código fuente
