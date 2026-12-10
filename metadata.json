@@ -1,0 +1,6 @@
+{
+  "name": "SIGED — Gestión Documental de Equipos",
+  "description": "Sistema empresarial para la gestión documental, calibraciones, verificaciones, mantenciones, plantillas institucionales Word y trazabilidad de equipos de laboratorio.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
