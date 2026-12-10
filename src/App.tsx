@@ -62,7 +62,11 @@ export function App() {
     'Instrumentos de medición',
     'Patrones físicos',
   ]);
-  const [operatorName, setOperatorName] = useState<string>('Operador Windows');
+  const [operatorName, setOperatorName] = useState<string>('');
+  const [actorBadge, setActorBadge] = useState<string>('Anfitrión local');
+  const [actorTooltip, setActorTooltip] = useState<string>(
+    'Acceso sin inicio de sesión propio; permisos administrados por Windows.'
+  );
   const [settings, setSettings] = useState<SystemSettings | null>(null);
 
   const [loading, setLoading] = useState(true);
@@ -106,6 +110,12 @@ export function App() {
           documentTypes: DocumentType[];
           equipmentCategories: EquipmentCategory[];
           operatorName: string;
+          actorContext?: {
+            es_anfitrion_local: boolean;
+            usuario_proceso_anfitrion: string;
+            origen_cliente: string;
+            etiqueta_origen: string;
+          };
           settings: SystemSettings;
         }>('/catalogs'),
       ]);
@@ -124,7 +134,13 @@ export function App() {
       if (catRes.equipmentCategories?.length) {
         setEquipmentCategories(catRes.equipmentCategories);
       }
-      setOperatorName(catRes.operatorName || 'Operador Windows');
+      setOperatorName(catRes.operatorName || '');
+      if (catRes.actorContext) {
+        setActorBadge(catRes.actorContext.etiqueta_origen);
+        setActorTooltip(catRes.actorContext.origen_cliente);
+      } else {
+        setActorBadge(catRes.operatorName || 'Anfitrión local');
+      }
       setSettings(catRes.settings);
     } catch (err) {
       notify(
@@ -206,8 +222,11 @@ export function App() {
           </div>
 
           <div className="flex items-center gap-3 shrink-0">
-            <span className="hidden lg:inline text-[11px] text-slate-500 font-mono truncate max-w-[180px]" title="Operador detectado desde Windows">
-              {operatorName}
+            <span
+              className="hidden lg:inline text-[11px] text-slate-500 font-mono truncate max-w-[230px]"
+              title={actorTooltip}
+            >
+              {actorBadge}
             </span>
             <button
               type="button"
@@ -259,7 +278,9 @@ export function App() {
                 <Upload className="w-3.5 h-3.5" />
                 Subir documento
               </button>
-              <span className="text-[11px] font-mono text-slate-500">{operatorName}</span>
+              <span className="text-[11px] font-mono text-slate-500 truncate" title={actorTooltip}>
+                {actorBadge}
+              </span>
             </div>
           </div>
         )}

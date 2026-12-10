@@ -51,6 +51,8 @@ export function suggestIdentificationForm(categoria: EquipmentCategory, area: st
   return 'E000002 — Registro de equipos';
 }
 
+export const SIGED_VERSION = '2.1.0';
+
 export function getDb(): Database.Database {
   if (dbInstance) return dbInstance;
   ensureStorageDirectories();
@@ -383,8 +385,10 @@ function runNonDestructiveMigrations(db: Database.Database): void {
   const anamV2Applied = db.prepare("SELECT value FROM settings WHERE key = 'anam_epa18_v2_applied'").get();
   if (!anamV2Applied) {
     db.prepare("INSERT OR REPLACE INTO settings (key, value) VALUES ('supervision_habilitada', 'false')").run();
-    db.prepare("INSERT OR REPLACE INTO settings (key, value) VALUES ('version_sistema', '2.0.0-anam-win64')").run();
+    db.prepare('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)').run('version_sistema', SIGED_VERSION);
     db.prepare("INSERT OR REPLACE INTO settings (key, value) VALUES ('anam_epa18_v2_applied', '1')").run();
+  } else {
+    db.prepare('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)').run('version_sistema', SIGED_VERSION);
   }
 }
 
@@ -404,7 +408,7 @@ function seedCatalogsAndTemplates(db: Database.Database): void {
   upsertSetting.run('supervision_habilitada', 'false');
   upsertSetting.run('supervision_hora_diaria', '08:00');
   upsertSetting.run('supervision_destinatarios_respaldo', 'calidad@anam.local');
-  upsertSetting.run('version_sistema', '2.0.0-anam-win64');
+  upsertSetting.run('version_sistema', SIGED_VERSION);
 
   // Seed laboratory areas including Logística y Muestreo
   const insertArea = db.prepare('INSERT OR IGNORE INTO areas (nombre, responsable_area) VALUES (?, ?)');
@@ -955,7 +959,7 @@ export function getSettings(db: Database.Database): SystemSettings {
     supervision_canal: canal,
     supervision_destinatarios_respaldo:
       map.get('supervision_destinatarios_respaldo') || 'calidad@anam.local',
-    version_sistema: map.get('version_sistema') || '2.0.0-anam-win64',
+    version_sistema: map.get('version_sistema') || SIGED_VERSION,
   };
 }
 

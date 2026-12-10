@@ -333,8 +333,13 @@ export interface SystemSettings {
 
 export interface RepositoryInfo {
   ruta_raiz: string;
+  ruta_base_datos: string;
   origen_configuracion: 'variable_entorno' | 'archivo_configuracion' | 'por_defecto';
+  alerta_almacenamiento?: string | null;
   operador_windows: string;
+  usuario_proceso_anfitrion: string;
+  origen_cliente: string;
+  es_anfitrion_local: boolean;
   modo_concurrencia: string;
   nota_red_windows: string;
   carpetas: Array<{

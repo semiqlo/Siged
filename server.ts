@@ -1,8 +1,10 @@
 import 'dotenv/config';
+import crypto from 'crypto';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import fs from 'fs';
 import type http from 'http';
 import multer from 'multer';
+import os from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { z } from 'zod';
@@ -43,9 +45,11 @@ import {
   buildNetworkLauncherHtml,
   getLanNetworkInfo,
   getMimeFromExtension,
+  isLoopbackAddress,
+  type RequestActorContext,
   resolveConfinedPath,
+  resolveRequestActor,
   resolveStoredFilePath,
-  resolveWindowsOperator,
   saveConfiguredRepositoryRoot,
   saveEquipmentDocumentFile,
   saveGeneratedDocumentCopy,
@@ -71,12 +75,16 @@ const upload = multer({
 });
 
 interface OperatorRequest extends Request {
-  operatorName?: string;
+  actor?: RequestActorContext;
 }
 
-function attachWindowsOperator(req: OperatorRequest, _res: Response, next: NextFunction): void {
-  req.operatorName = resolveWindowsOperator(req.headers['x-siged-operador']);
+function attachRequestActor(req: OperatorRequest, _res: Response, next: NextFunction): void {
+  req.actor = resolveRequestActor(req.socket.remoteAddress);
   next();
+}
+
+function getActor(req: OperatorRequest): RequestActorContext {
+  return req.actor || resolveRequestActor(req.socket.remoteAddress);
 }
 
 const equipmentSchema = z.object({
@@ -164,9 +172,21 @@ const activityCompleteSchema = z.object({
 
 const SERVER_STARTED_AT = new Date().toISOString();
 
-function createApiRouter(options: { port: number; onShutdownRequest?: () => void }): express.Router {
+function safeTokenEquals(provided: string | string[] | undefined, expected: string): boolean {
+  if (typeof provided !== 'string' || !provided || !expected) return false;
+  const a = Buffer.from(provided.trim(), 'utf-8');
+  const b = Buffer.from(expected, 'utf-8');
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
+}
+
+function createApiRouter(options: {
+  port: number;
+  shutdownToken: string;
+  onShutdownRequest?: () => void;
+}): express.Router {
   const router = express.Router();
-  router.use(attachWindowsOperator);
+  router.use(attachRequestActor);
 
   // ---------------- HEALTHCHECK & PORTABLE RUNTIME INFO ----------------
   router.get('/health', (_req: Request, res: Response) => {
@@ -189,12 +209,18 @@ function createApiRouter(options: { port: number; onShutdownRequest?: () => void
     res.json(payload);
   });
 
-  // ---------------- CONTROLLED LOCAL SHUTDOWN (LOOPBACK ONLY) ----------------
+  // ---------------- CONTROLLED LOCAL SHUTDOWN (HOST LOOPBACK + LOCAL LAUNCH TOKEN ONLY) ----------------
   router.post('/system/shutdown', (req: Request, res: Response) => {
-    const remote = req.socket.remoteAddress || req.ip || '';
-    const isLoopback = remote === '127.0.0.1' || remote === '::1' || remote === '::ffff:127.0.0.1';
-    if (!isLoopback) {
-      res.status(403).json({ error: 'El apagado controlado solo se permite desde el equipo anfitrión.' });
+    if (!isLoopbackAddress(req.socket.remoteAddress)) {
+      res.status(403).json({
+        error: 'El apagado controlado solo está permitido desde el computador anfitrión.',
+      });
+      return;
+    }
+    if (!safeTokenEquals(req.headers['x-siged-shutdown-token'], options.shutdownToken)) {
+      res.status(403).json({
+        error: 'Token de apagado local inválido o ausente. Ejecute Detener-SIGED.bat en el equipo anfitrión.',
+      });
       return;
     }
     res.json({ ok: true, message: 'Deteniendo SIGED y ejecutando cierre limpio de SQLite...' });
@@ -206,6 +232,7 @@ function createApiRouter(options: { port: number; onShutdownRequest?: () => void
   // ---------------- CATALOGS ----------------
   router.get('/catalogs', (req: OperatorRequest, res: Response) => {
     const db = getDb();
+    const actor = getActor(req);
     const areas = db.prepare('SELECT * FROM areas WHERE activo = 1 ORDER BY nombre ASC').all();
     const documentTypes = db
       .prepare('SELECT * FROM document_types WHERE activo = 1 ORDER BY codigo ASC')
@@ -226,7 +253,13 @@ function createApiRouter(options: { port: number; onShutdownRequest?: () => void
         activo: dt.activo === 1,
       })),
       equipmentCategories: EQUIPMENT_CATEGORIES,
-      operatorName: req.operatorName || 'Operador Windows Local',
+      operatorName: actor.prefillResponsible,
+      actorContext: {
+        es_anfitrion_local: actor.isLocalHost,
+        usuario_proceso_anfitrion: actor.hostProcessUser,
+        origen_cliente: actor.originDescription,
+        etiqueta_origen: actor.uiLabel,
+      },
       settings: getSettings(db),
     });
   });
@@ -348,7 +381,7 @@ function createApiRouter(options: { port: number; onShutdownRequest?: () => void
       return;
     }
 
-    const actor = req.operatorName || 'Operador Windows Local';
+    const actor = getActor(req);
 
     const tx = db.transaction(() => {
       const info = db
@@ -379,8 +412,8 @@ function createApiRouter(options: { port: number; onShutdownRequest?: () => void
       generateEquipmentChecklistFromMatrix(db, newId, parsed.data.categoria_equipo, parsed.data.area);
 
       recordAudit(db, {
-        usuario: actor,
-        rol_usuario: 'Operador Windows',
+        usuario: actor.auditUser,
+        rol_usuario: actor.auditRole,
         operacion: 'Creación de equipo',
         entidad: 'Equipo',
         elemento_afectado: `${codigo} · ${parsed.data.nombre}`,
@@ -466,9 +499,10 @@ function createApiRouter(options: { port: number; onShutdownRequest?: () => void
     }
 
     const statusChanged = existing.estado_operativo !== updated.estado_operativo;
+    const actor = getActor(req);
     recordAudit(db, {
-      usuario: req.operatorName || 'Operador Windows Local',
-      rol_usuario: 'Operador Windows',
+      usuario: actor.auditUser,
+      rol_usuario: actor.auditRole,
       operacion: statusChanged ? 'Cambio de estado operativo' : 'Modificación de datos de equipo',
       entidad: 'Equipo',
       elemento_afectado: existing.codigo_interno,
@@ -582,7 +616,7 @@ function createApiRouter(options: { port: number; onShutdownRequest?: () => void
         return;
       }
 
-      const actor = req.operatorName || 'Operador Windows Local';
+      const actor = getActor(req);
 
       try {
         const stored = saveEquipmentDocumentFile(equipo.codigo_interno, req.file.originalname, req.file.buffer);
@@ -590,7 +624,7 @@ function createApiRouter(options: { port: number; onShutdownRequest?: () => void
           parsed.data.titulo && parsed.data.titulo.length >= 3
             ? parsed.data.titulo
             : `${docType.nombre} — ${equipo.codigo_interno}`;
-        const autoResponsible = parsed.data.responsable || equipo.responsable || actor;
+        const autoResponsible = parsed.data.responsable || equipo.responsable || actor.auditUser;
         const actividadId = parsed.data.actividad_relacionada_id || null;
         const docRelId = parsed.data.documento_relacionado_id || null;
         const isSigned = parsed.data.estado_firma !== 'Pendiente de firma';
@@ -651,7 +685,7 @@ function createApiRouter(options: { port: number; onShutdownRequest?: () => void
               isSigned ? new Date().toISOString() : null,
               parsed.data.es_programa_general ? 1 : 0,
               equipo.es_demo ? 1 : 0,
-              actor
+              actor.auditUser
             );
 
           const newDocId = Number(info.lastInsertRowid);
@@ -668,8 +702,8 @@ function createApiRouter(options: { port: number; onShutdownRequest?: () => void
             `).run(newDocId, actividadId, parsed.data.tipo_antecedente, 'Vinculado al cargar documento.');
 
             recordAudit(db, {
-              usuario: actor,
-              rol_usuario: 'Operador Windows',
+              usuario: actor.auditUser,
+              rol_usuario: actor.auditRole,
               operacion: 'Asociación de documento a actividad',
               entidad: 'Actividad',
               elemento_afectado: `${equipo.codigo_interno} · Actividad #${actividadId}`,
@@ -699,8 +733,8 @@ function createApiRouter(options: { port: number; onShutdownRequest?: () => void
           `).run(equipo.id, parsed.data.tipo_documental_id);
 
           recordAudit(db, {
-            usuario: actor,
-            rol_usuario: 'Operador Windows',
+            usuario: actor.auditUser,
+            rol_usuario: actor.auditRole,
             operacion: nextVersion > 1 ? 'Nueva versión documental' : 'Incorporación de documento',
             entidad: 'Documento',
             elemento_afectado: `${equipo.codigo_interno} · ${req.file!.originalname} (v${nextVersion})`,
@@ -742,7 +776,7 @@ function createApiRouter(options: { port: number; onShutdownRequest?: () => void
       res.status(404).json({ error: 'Documento no encontrado.' });
       return;
     }
-    const actor = req.operatorName || 'Operador Windows Local';
+    const actor = getActor(req);
 
     if (parsed.data.firmar_documento) {
       db.prepare(
@@ -750,7 +784,7 @@ function createApiRouter(options: { port: number; onShutdownRequest?: () => void
       ).run(
         parsed.data.estado_revision,
         parsed.data.observaciones_revision,
-        actor,
+        actor.auditUser,
         new Date().toISOString(),
         id
       );
@@ -773,8 +807,8 @@ function createApiRouter(options: { port: number; onShutdownRequest?: () => void
     }
 
     recordAudit(db, {
-      usuario: actor,
-      rol_usuario: 'Operador Windows',
+      usuario: actor.auditUser,
+      rol_usuario: actor.auditRole,
       operacion: parsed.data.firmar_documento ? 'Registro manual de firma y revisión' : 'Validación documental',
       entidad: 'Documento',
       elemento_afectado: `${doc.equipo_codigo} · ${doc.titulo} (v${doc.version_numero})`,
@@ -807,8 +841,8 @@ function createApiRouter(options: { port: number; onShutdownRequest?: () => void
       res.status(404).json({ error: 'Documento no encontrado.' });
       return;
     }
-    const actor = req.operatorName || 'Operador Windows Local';
-    const signer = parsed.data.firmado_por.trim() || actor;
+    const actor = getActor(req);
+    const signer = parsed.data.firmado_por.trim() || actor.auditUser;
     const isSigned = parsed.data.estado_firma !== 'Pendiente de firma';
 
     db.prepare(`
@@ -838,8 +872,8 @@ function createApiRouter(options: { port: number; onShutdownRequest?: () => void
     }
 
     recordAudit(db, {
-      usuario: actor,
-      rol_usuario: 'Operador Windows',
+      usuario: actor.auditUser,
+      rol_usuario: actor.auditRole,
       operacion: 'Actualización manual de firma documental',
       entidad: 'Documento',
       elemento_afectado: `${doc.equipo_codigo} · ${doc.titulo}`,
@@ -885,9 +919,10 @@ function createApiRouter(options: { port: number; onShutdownRequest?: () => void
       parsed.data.nota
     );
 
+    const actor = getActor(req);
     recordAudit(db, {
-      usuario: req.operatorName || 'Operador Windows Local',
-      rol_usuario: 'Operador Windows',
+      usuario: actor.auditUser,
+      rol_usuario: actor.auditRole,
       operacion: 'Vinculación de antecedente documental',
       entidad: 'Documento',
       elemento_afectado: `${doc.equipo_codigo} · ${doc.titulo}`,
@@ -1021,9 +1056,10 @@ function createApiRouter(options: { port: number; onShutdownRequest?: () => void
       }
     }
 
+    const actor = getActor(req);
     recordAudit(db, {
-      usuario: req.operatorName || 'Operador Windows Local',
-      rol_usuario: 'Operador Windows',
+      usuario: actor.auditUser,
+      rol_usuario: actor.auditRole,
       operacion: 'Actualización Matriz de Aplicabilidad EPA000018',
       entidad: 'Matriz EPA000018',
       elemento_afectado: `${existing.codigo_documento} (${existing.categoria_equipo})`,
@@ -1085,9 +1121,10 @@ function createApiRouter(options: { port: number; onShutdownRequest?: () => void
           parsed.data.observaciones
         );
 
+      const actor = getActor(req);
       recordAudit(db, {
-        usuario: req.operatorName || 'Operador Windows Local',
-        rol_usuario: 'Operador Windows',
+        usuario: actor.auditUser,
+        rol_usuario: actor.auditRole,
         operacion: 'Nueva regla en Matriz EPA000018',
         entidad: 'Matriz EPA000018',
         elemento_afectado: `${parsed.data.codigo_documento.toUpperCase()} · ${parsed.data.categoria_equipo}`,
@@ -1144,9 +1181,10 @@ function createApiRouter(options: { port: number; onShutdownRequest?: () => void
       id
     );
 
+    const actor = getActor(req);
     recordAudit(db, {
-      usuario: req.operatorName || 'Operador Windows Local',
-      rol_usuario: 'Operador Windows',
+      usuario: actor.auditUser,
+      rol_usuario: actor.auditRole,
       operacion: 'Actualización de checklist documental',
       entidad: 'Checklist',
       elemento_afectado: `${current.equipo_codigo} · ${current.tipo_documental_nombre}`,
@@ -1215,9 +1253,10 @@ function createApiRouter(options: { port: number; onShutdownRequest?: () => void
         parsed.data.observaciones
       );
 
+    const actor = getActor(req);
     recordAudit(db, {
-      usuario: req.operatorName || 'Operador Windows Local',
-      rol_usuario: 'Operador Windows',
+      usuario: actor.auditUser,
+      rol_usuario: actor.auditRole,
       operacion: 'Actividad programada',
       entidad: 'Actividad',
       elemento_afectado: `${equipo.codigo_interno} · ${parsed.data.tipo}`,
@@ -1308,9 +1347,10 @@ function createApiRouter(options: { port: number; onShutdownRequest?: () => void
         nextScheduledId = Number(nextInfo.lastInsertRowid);
       }
 
+      const actor = getActor(req);
       recordAudit(db, {
-        usuario: req.operatorName || 'Operador Windows Local',
-        rol_usuario: 'Operador Windows',
+        usuario: actor.auditUser,
+        rol_usuario: actor.auditRole,
         operacion: 'Actividad realizada',
         entidad: 'Actividad',
         elemento_afectado: `${activity.equipo_codigo} · ${activity.titulo}`,
@@ -1466,9 +1506,10 @@ function createApiRouter(options: { port: number; onShutdownRequest?: () => void
             JSON.stringify(saved.warnings)
           );
 
+        const actor = getActor(req);
         recordAudit(db, {
-          usuario: req.operatorName || 'Operador Windows Local',
-          rol_usuario: 'Operador Windows',
+          usuario: actor.auditUser,
+          rol_usuario: actor.auditRole,
           operacion: 'Registro de plantilla maestra',
           entidad: `Plantilla ${saved.formato}`,
           elemento_afectado: `${parsed.data.codigo_documental.toUpperCase()} (${parsed.data.revision_institucional})`,
@@ -1507,9 +1548,10 @@ function createApiRouter(options: { port: number; onShutdownRequest?: () => void
       parsed.data.estado_validacion,
       id
     );
+    const actor = getActor(req);
     recordAudit(db, {
-      usuario: req.operatorName || 'Operador Windows Local',
-      rol_usuario: 'Operador Windows',
+      usuario: actor.auditUser,
+      rol_usuario: actor.auditRole,
       operacion: 'Validación de plantilla maestra',
       entidad: `Plantilla ${tpl.formato}`,
       elemento_afectado: `${tpl.codigo_documental} (${tpl.revision_institucional})`,
@@ -1575,7 +1617,7 @@ function createApiRouter(options: { port: number; onShutdownRequest?: () => void
       }
     }
 
-    const actor = req.operatorName || 'Operador Windows Local';
+    const actor = getActor(req);
 
     try {
       const generated = generateDocumentFromMasterTemplate({
@@ -1631,7 +1673,7 @@ function createApiRouter(options: { port: number; onShutdownRequest?: () => void
             `Generado preservando el formato maestro ${tpl.codigo_documental} (${tpl.formato} · ${tpl.estado_validacion}). Copiado también en ${saved.relativePathGenerados}.`,
             tpl.codigo_documental,
             equipo.es_demo ? 1 : 0,
-            actor
+            actor.auditUser
           );
 
         db.prepare(`
@@ -1649,8 +1691,8 @@ function createApiRouter(options: { port: number; onShutdownRequest?: () => void
         `).run(equipo.id, tpl.tipo_documental_id);
 
         recordAudit(db, {
-          usuario: actor,
-          rol_usuario: 'Operador Windows',
+          usuario: actor.auditUser,
+          rol_usuario: actor.auditRole,
           operacion: `Generación de formulario ${tpl.formato}`,
           entidad: 'Documento',
           elemento_afectado: `${equipo.codigo_interno} · ${outputFileName}`,
@@ -1708,7 +1750,7 @@ function createApiRouter(options: { port: number; onShutdownRequest?: () => void
           req.file.buffer
         );
         const db = getDb();
-        const actor = req.operatorName || 'Operador Windows Local';
+        const actor = getActor(req);
         const info = db
           .prepare(`
             INSERT INTO laboratory_programs (
@@ -1730,12 +1772,12 @@ function createApiRouter(options: { port: number; onShutdownRequest?: () => void
             parsed.data.fecha_emision,
             parsed.data.estado_firma,
             parsed.data.observaciones,
-            actor
+            actor.auditUser
           );
 
         recordAudit(db, {
-          usuario: actor,
-          rol_usuario: 'Operador Windows',
+          usuario: actor.auditUser,
+          rol_usuario: actor.auditRole,
           operacion: 'Incorporación de programa general',
           entidad: 'Programa 04_PROGRAMAS',
           elemento_afectado: `${parsed.data.codigo_documento.toUpperCase()} (${parsed.data.anio})`,
@@ -1771,9 +1813,10 @@ function createApiRouter(options: { port: number; onShutdownRequest?: () => void
       parsed.data.estado_firma,
       id
     );
+    const actor = getActor(req);
     recordAudit(db, {
-      usuario: req.operatorName || 'Operador Windows Local',
-      rol_usuario: 'Operador Windows',
+      usuario: actor.auditUser,
+      rol_usuario: actor.auditRole,
       operacion: 'Actualización de firma de programa general',
       entidad: 'Programa 04_PROGRAMAS',
       elemento_afectado: `${prog.codigo_documento} (${prog.anio})`,
@@ -1815,6 +1858,7 @@ function createApiRouter(options: { port: number; onShutdownRequest?: () => void
   // ---------------- REPOSITORY, FOLDERS & BACKUPS ----------------
   router.get('/repository', (req: OperatorRequest, res: Response) => {
     const db = getDb();
+    const actor = getActor(req);
     const totalEquipos = (db.prepare('SELECT COUNT(*) as c FROM equipment WHERE es_demo = 0').get() as { c: number }).c;
     const totalDocumentos = (db.prepare('SELECT COUNT(*) as c FROM documents WHERE es_demo = 0').get() as { c: number }).c;
     const totalProgramas = (db.prepare('SELECT COUNT(*) as c FROM laboratory_programs').get() as { c: number }).c;
@@ -1823,7 +1867,7 @@ function createApiRouter(options: { port: number; onShutdownRequest?: () => void
     if (fs.existsSync(STORAGE_PATHS.respaldosDir)) {
       const files = fs
         .readdirSync(STORAGE_PATHS.respaldosDir)
-        .filter((f) => f.startsWith('SIGED_Respaldo_'))
+        .filter((f) => f.startsWith('SIGED_Respaldo_') || f.startsWith('SIGED_Paquete_'))
         .sort()
         .reverse();
       ultimoRespaldo = files[0] || null;
@@ -1831,19 +1875,24 @@ function createApiRouter(options: { port: number; onShutdownRequest?: () => void
 
     res.json({
       ruta_raiz: STORAGE_PATHS.root,
+      ruta_base_datos: STORAGE_PATHS.dbDir,
       origen_configuracion: STORAGE_PATHS.configSource,
-      operador_windows: req.operatorName || 'Operador Windows Local',
-      modo_concurrencia: 'Servicio central local SQLite WAL (multi-PC vía red interna HTTP sin corrupción SMB)',
+      alerta_almacenamiento: STORAGE_PATHS.storageWarning,
+      operador_windows: actor.uiLabel,
+      usuario_proceso_anfitrion: actor.hostProcessUser,
+      origen_cliente: actor.originDescription,
+      es_anfitrion_local: actor.isLocalHost,
+      modo_concurrencia: 'Servicio único en equipo anfitrión (SQLite en disco local; clientes vía Chrome LAN)',
       nota_red_windows:
-        'Para uso simultáneo desde varios PCs en carpeta compartida Windows, ejecute SIGED en el equipo anfitrión (servidor de la carpeta compartida) y conecte los demás puestos vía navegador a http://<IP_ANFITRION>:3000. Nunca abra siged.sqlite directamente como archivo multi-escritura por SMB.',
+        'Arquitectura recomendada: ejecute Iniciar-SIGED.bat en un único equipo anfitrión con siged.sqlite alojado siempre en su disco local. Los demás computadores acceden mediante Google Chrome (Abrir-SIGED.html) sin abrir nunca siged.sqlite directamente por SMB/UNC. Si necesita alojar solo los documentos (01_EQUIPOS..04_PROGRAMAS) en carpeta compartida, configúrelo manteniendo SIGED_DB_DIR en disco local del anfitrión.',
       carpetas: [
         { codigo: '01_EQUIPOS', nombre: 'Expedientes individuales por equipo', ruta: STORAGE_PATHS.equiposDir, descripcion: 'Archivos históricos, certificados, fichas y evidencias organizados por código único.' },
         { codigo: '02_PLANTILLAS', nombre: 'Plantillas maestras (EXCEL / WORD / PDF)', ruta: STORAGE_PATHS.plantillasDir, descripcion: 'Copias maestras protegidas por SHA-256 en subcarpetas EXCEL/, WORD/ y PDF/.' },
         { codigo: '03_DOCUMENTOS_GENERADOS', nombre: 'Copias generadas por equipo', ruta: STORAGE_PATHS.generadosDir, descripcion: 'Formularios Word y Excel generados desde plantilla sin alterar los maestros.' },
         { codigo: '04_PROGRAMAS', nombre: 'Programas generales del laboratorio', ruta: STORAGE_PATHS.programasDir, descripcion: 'Programas anuales E000004, E000032, E000018, E000044, C000123 y controles generales.' },
-        { codigo: '05_BASE_DATOS', nombre: 'Base de datos operativa SQLite WAL', ruta: STORAGE_PATHS.dbDir, descripcion: 'Archivo siged.sqlite administrado exclusivamente por el servidor local.' },
+        { codigo: '05_BASE_DATOS', nombre: 'Base de datos operativa SQLite (siempre local en anfitrión)', ruta: STORAGE_PATHS.dbDir, descripcion: 'Archivo siged.sqlite administrado exclusivamente por el servidor único del anfitrión.' },
         { codigo: '06_HISTORIAL', nombre: 'Exportaciones históricas y trazabilidad', ruta: STORAGE_PATHS.historialDir, descripcion: 'Respaldos y exportaciones de historial de auditoría.' },
-        { codigo: '07_RESPALDOS', nombre: 'Instantáneas y copias de seguridad', ruta: STORAGE_PATHS.respaldosDir, descripcion: 'Respaldos completos JSON + copia íntegra de siged.sqlite.' },
+        { codigo: '07_RESPALDOS', nombre: 'Instantáneas y copias de seguridad', ruta: STORAGE_PATHS.respaldosDir, descripcion: 'Respaldos consistentes vía SQLite Online Backup API + carpetas documentales.' },
       ],
       total_equipos: totalEquipos,
       total_documentos: totalDocumentos,
@@ -1855,6 +1904,7 @@ function createApiRouter(options: { port: number; onShutdownRequest?: () => void
   router.patch('/repository', (req: OperatorRequest, res: Response) => {
     const schema = z.object({
       ruta_repositorio: z.string().trim().min(3, 'Ingrese una ruta válida de carpeta local o compartida.'),
+      ruta_base_datos: z.string().trim().optional(),
     });
     const parsed = schema.safeParse(req.body);
     if (!parsed.success) {
@@ -1862,17 +1912,20 @@ function createApiRouter(options: { port: number; onShutdownRequest?: () => void
       return;
     }
     try {
-      const result = saveConfiguredRepositoryRoot(parsed.data.ruta_repositorio);
+      const result = saveConfiguredRepositoryRoot(parsed.data.ruta_repositorio, parsed.data.ruta_base_datos);
       const db = getDb();
+      const actor = getActor(req);
       recordAudit(db, {
-        usuario: req.operatorName || 'Operador Windows Local',
-        rol_usuario: 'Operador Windows',
+        usuario: actor.auditUser,
+        rol_usuario: actor.auditRole,
         operacion: 'Configuración de ruta de repositorio',
         entidad: 'Repositorio',
         elemento_afectado: result.ruta_raiz,
-        detalle: result.requiere_reinicio
-          ? 'Nueva ruta guardada en siged-repo-config.json (se aplicará completamente al reiniciar el servidor).'
-          : 'Ruta de repositorio confirmada.',
+        detalle: `Documentos: ${result.ruta_raiz}. SQLite local: ${result.ruta_base_datos}. ${
+          result.requiere_reinicio
+            ? 'Guardado en siged-repo-config.json (requiere reiniciar el servidor).'
+            : 'Confirmado.'
+        }`,
       });
       res.json(result);
     } catch (err) {
@@ -1882,14 +1935,14 @@ function createApiRouter(options: { port: number; onShutdownRequest?: () => void
 
   router.post('/repository/backup', async (req: OperatorRequest, res: Response) => {
     const db = getDb();
-    const actor = req.operatorName || 'Operador Windows Local';
-    const snapshot = buildSnapshotPayload(db, actor);
+    const actor = getActor(req);
+    const snapshot = buildSnapshotPayload(db, actor.auditUser);
     const jsonText = JSON.stringify(snapshot, null, 2);
     const written = await writeRepositoryBackupFiles(db, jsonText, { includeDocuments: true });
 
     recordAudit(db, {
-      usuario: actor,
-      rol_usuario: 'Operador Windows',
+      usuario: actor.auditUser,
+      rol_usuario: actor.auditRole,
       operacion: 'Respaldo completo en 07_RESPALDOS',
       entidad: 'Respaldo',
       elemento_afectado: written.paqueteDirName || written.jsonFileName,
@@ -1927,9 +1980,10 @@ function createApiRouter(options: { port: number; onShutdownRequest?: () => void
         .prepare('INSERT INTO document_types (codigo, nombre, descripcion, requiere_vencimiento) VALUES (?, ?, ?, ?)')
         .run(codigo, parsed.data.nombre, parsed.data.descripcion, parsed.data.requiere_vencimiento ? 1 : 0);
 
+      const actor = getActor(req);
       recordAudit(db, {
-        usuario: req.operatorName || 'Operador Windows Local',
-        rol_usuario: 'Operador Windows',
+        usuario: actor.auditUser,
+        rol_usuario: actor.auditRole,
         operacion: 'Alta de tipo documental',
         entidad: 'Catálogo',
         elemento_afectado: `${codigo} · ${parsed.data.nombre}`,
@@ -1964,9 +2018,10 @@ function createApiRouter(options: { port: number; onShutdownRequest?: () => void
       const info = db
         .prepare('INSERT INTO areas (nombre, responsable_area) VALUES (?, ?)')
         .run(parsed.data.nombre, parsed.data.responsable_area);
+      const actor = getActor(req);
       recordAudit(db, {
-        usuario: req.operatorName || 'Operador Windows Local',
-        rol_usuario: 'Operador Windows',
+        usuario: actor.auditUser,
+        rol_usuario: actor.auditRole,
         operacion: 'Alta de área operativa',
         entidad: 'Catálogo',
         elemento_afectado: parsed.data.nombre,
@@ -2018,9 +2073,10 @@ function createApiRouter(options: { port: number; onShutdownRequest?: () => void
       );
     }
 
+    const actor = getActor(req);
     recordAudit(db, {
-      usuario: req.operatorName || 'Operador Windows Local',
-      rol_usuario: 'Operador Windows',
+      usuario: actor.auditUser,
+      rol_usuario: actor.auditRole,
       operacion: 'Actualización de parámetros del sistema',
       entidad: 'Configuración',
       elemento_afectado: 'Parámetros globales SIGED',
@@ -2039,9 +2095,10 @@ function createApiRouter(options: { port: number; onShutdownRequest?: () => void
   router.post('/admin/supervision/run', async (req: OperatorRequest, res: Response) => {
     const force = Boolean((req.body as { force?: boolean } | undefined)?.force);
     const db = getDb();
+    const actor = getActor(req);
     try {
       const result = await runDailySupervisionCycle(db, {
-        triggeredBy: req.operatorName || 'Operador Windows Local',
+        triggeredBy: actor.auditUser,
         force,
       });
       res.json({
@@ -2056,24 +2113,26 @@ function createApiRouter(options: { port: number; onShutdownRequest?: () => void
   // ---------------- DEMO DATA ISOLATION ----------------
   router.post('/admin/demo/load', (req: OperatorRequest, res: Response) => {
     const db = getDb();
-    const out = loadDemoData(db, req.operatorName || 'Operador Windows Local', 'Operador Windows');
+    const actor = getActor(req);
+    const out = loadDemoData(db, actor.auditUser, actor.auditRole);
     res.json(out);
   });
 
   router.post('/admin/demo/clear', (req: OperatorRequest, res: Response) => {
     const db = getDb();
-    const out = clearDemoData(db, req.operatorName || 'Operador Windows Local', 'Operador Windows');
+    const actor = getActor(req);
+    const out = clearDemoData(db, actor.auditUser, actor.auditRole);
     res.json(out);
   });
 
   router.get('/admin/backup', (req: OperatorRequest, res: Response) => {
     const db = getDb();
-    const actor = req.operatorName || 'Operador Windows Local';
-    const snapshot = buildSnapshotPayload(db, actor);
+    const actor = getActor(req);
+    const snapshot = buildSnapshotPayload(db, actor.auditUser);
 
     recordAudit(db, {
-      usuario: actor,
-      rol_usuario: 'Operador Windows',
+      usuario: actor.auditUser,
+      rol_usuario: actor.auditRole,
       operacion: 'Descarga de respaldo estructurado',
       entidad: 'Respaldo',
       elemento_afectado: 'Snapshot SQLite / Metadatos SIGED',
@@ -2110,11 +2169,72 @@ function buildSnapshotPayload(db: ReturnType<typeof getDb>, actor: string) {
   };
 }
 
+function isPidAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 async function startServer(): Promise<void> {
   const db = getDb();
   const PORT = Number(process.env.PORT || 3000);
   const HOST = process.env.HOST?.trim() || '0.0.0.0';
+
+  const instanceLockFile = path.join(STORAGE_PATHS.dbDir, 'siged.server.lock');
+  if (fs.existsSync(instanceLockFile)) {
+    try {
+      const existing = JSON.parse(fs.readFileSync(instanceLockFile, 'utf-8')) as {
+        pid?: number;
+        hostname?: string;
+      };
+      if (
+        existing.pid &&
+        existing.pid !== process.pid &&
+        existing.hostname === os.hostname() &&
+        isPidAlive(existing.pid)
+      ) {
+        throw new Error(
+          `Ya existe una instancia activa del servidor SIGED en este equipo (PID ${existing.pid}). Deténgala primero con Detener-SIGED.bat.`
+        );
+      }
+    } catch (err) {
+      if (err instanceof Error && err.message.includes('Ya existe una instancia activa')) {
+        throw err;
+      }
+    }
+  }
+  fs.writeFileSync(
+    instanceLockFile,
+    JSON.stringify({ pid: process.pid, hostname: os.hostname(), startedAt: SERVER_STARTED_AT }, null, 2),
+    'utf-8'
+  );
+
+  const shutdownToken = crypto.randomBytes(24).toString('hex');
+  const shutdownTokenFile =
+    process.env.SIGED_SHUTDOWN_TOKEN_FILE?.trim() ||
+    path.join(STORAGE_PATHS.dbDir, 'siged.shutdown.token');
+  fs.mkdirSync(path.dirname(shutdownTokenFile), { recursive: true });
+  fs.writeFileSync(shutdownTokenFile, shutdownToken, { encoding: 'utf-8', mode: 0o600 });
+
+  const cleanupRuntimeFiles = () => {
+    try {
+      if (fs.existsSync(shutdownTokenFile)) fs.unlinkSync(shutdownTokenFile);
+    } catch {
+      // ignore
+    }
+    try {
+      if (fs.existsSync(instanceLockFile)) fs.unlinkSync(instanceLockFile);
+    } catch {
+      // ignore
+    }
+  };
+
   const app = express();
+  app.set('trust proxy', false);
   app.disable('x-powered-by');
   app.use(express.json({ limit: '5mb' }));
 
@@ -2132,6 +2252,7 @@ async function startServer(): Promise<void> {
     }
     const forceTimer = setTimeout(() => {
       closeDb();
+      cleanupRuntimeFiles();
       process.exit(0);
     }, 3000);
 
@@ -2139,12 +2260,14 @@ async function startServer(): Promise<void> {
       httpServer.close(() => {
         clearTimeout(forceTimer);
         closeDb();
+        cleanupRuntimeFiles();
         console.log('[SIGED] Servidor y base de datos SQLite cerrados correctamente.');
         process.exit(0);
       });
     } else {
       clearTimeout(forceTimer);
       closeDb();
+      cleanupRuntimeFiles();
       process.exit(0);
     }
   };
@@ -2153,6 +2276,7 @@ async function startServer(): Promise<void> {
     '/api',
     createApiRouter({
       port: PORT,
+      shutdownToken,
       onShutdownRequest: () => gracefulShutdown('solicitud local Detener-SIGED'),
     })
   );
@@ -2185,7 +2309,9 @@ async function startServer(): Promise<void> {
 
   httpServer = app.listen(PORT, HOST, () => {
     const lan = getLanNetworkInfo(PORT);
-    console.log(`[SIGED] Servidor operativo en http://${HOST}:${PORT} (repositorio en ${STORAGE_PATHS.root})`);
+    console.log(
+      `[SIGED] Servidor operativo en http://${HOST}:${PORT} (documentos: ${STORAGE_PATHS.root} | SQLite local: ${STORAGE_PATHS.dbDir})`
+    );
     console.log(`[SIGED] URLs de acceso: ${lan.urls.join(' | ')}`);
 
     // Update portable Abrir-SIGED.html launcher if present or configured
@@ -2203,6 +2329,7 @@ async function startServer(): Promise<void> {
           hostname: lan.hostname,
           ipv4: lan.ipv4,
           repositorio: STORAGE_PATHS.root,
+          baseDatos: STORAGE_PATHS.dbDir,
         });
         fs.writeFileSync(htmlTarget, html, 'utf-8');
       } catch {

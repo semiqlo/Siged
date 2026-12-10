@@ -42,6 +42,7 @@ export function RepositoryView({
 }: RepositoryViewProps) {
   const [tab, setTab] = useState<RepoTab>('carpetas');
   const [repoPathInput, setRepoPathInput] = useState(repositoryInfo?.ruta_raiz || '');
+  const [dbPathInput, setDbPathInput] = useState(repositoryInfo?.ruta_base_datos || '');
   const [savingPath, setSavingPath] = useState(false);
   const [backingUp, setBackingUp] = useState(false);
   const [demoBusy, setDemoBusy] = useState(false);
@@ -74,7 +75,10 @@ export function RepositoryView({
     if (repositoryInfo?.ruta_raiz) {
       setRepoPathInput(repositoryInfo.ruta_raiz);
     }
-  }, [repositoryInfo?.ruta_raiz]);
+    if (repositoryInfo?.ruta_base_datos) {
+      setDbPathInput(repositoryInfo.ruta_base_datos);
+    }
+  }, [repositoryInfo?.ruta_raiz, repositoryInfo?.ruta_base_datos]);
 
   useEffect(() => {
     if (settings) {
@@ -94,18 +98,25 @@ export function RepositoryView({
     e.preventDefault();
     setSavingPath(true);
     try {
-      const res = await apiRequest<{ ruta_raiz: string; requiere_reinicio: boolean }>(
-        '/repository',
-        {
-          method: 'PATCH',
-          body: { ruta_repositorio: repoPathInput },
-        }
-      );
+      const res = await apiRequest<{
+        ruta_raiz: string;
+        ruta_base_datos: string;
+        requiere_reinicio: boolean;
+        advertencia?: string;
+      }>('/repository', {
+        method: 'PATCH',
+        body: {
+          ruta_repositorio: repoPathInput,
+          ruta_base_datos: dbPathInput.trim() || undefined,
+        },
+      });
       await onRefresh();
       onNotify(
-        res.requiere_reinicio
-          ? `Ruta configurada (${res.ruta_raiz}). Reinicie SIGED para activar la nueva ubicación.`
-          : `Ruta del repositorio confirmada: ${res.ruta_raiz}`
+        res.advertencia
+          ? res.advertencia
+          : res.requiere_reinicio
+            ? `Rutas configuradas (Documentos: ${res.ruta_raiz} | SQLite local: ${res.ruta_base_datos}). Reinicie SIGED para activar la nueva ubicación.`
+            : `Rutas confirmadas: ${res.ruta_raiz}`
       );
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'No se pudo actualizar la ruta.', 'error');
@@ -270,23 +281,37 @@ export function RepositoryView({
             <div className="lg:col-span-2 bg-white border border-slate-200 rounded-lg p-5 space-y-3">
               <div className="flex items-center gap-2 text-sm font-semibold text-slate-900">
                 <Network className="w-4 h-4 text-blue-700" />
-                Uso multi-PC en carpeta compartida Windows sin corrupción SQLite
+                Servicio único en equipo anfitrión y acceso Chrome en red ANAM
               </div>
               <p className="text-xs text-slate-600 leading-relaxed">
                 {repositoryInfo?.nota_red_windows ||
-                  'Ejecute SIGED en el equipo anfitrión que aloja la carpeta compartida y acceda desde los demás PCs de laboratorio mediante navegador a http://<IP_ANFITRION>:3000.'}
+                  'Ejecute SIGED en un único equipo anfitrión con siged.sqlite en disco local. Los demás PCs acceden por Chrome mediante Abrir-SIGED.html.'}
               </p>
-              <div className="flex flex-wrap items-center gap-4 pt-2 border-t border-slate-100 text-xs">
-                <span>
-                  Operador Windows detectado:{' '}
+              {repositoryInfo?.alerta_almacenamiento && (
+                <div className="px-3 py-2 rounded border border-amber-200 bg-amber-50 text-xs text-amber-900">
+                  {repositoryInfo.alerta_almacenamiento}
+                </div>
+              )}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-2 border-t border-slate-100 text-xs">
+                <div>
+                  <span className="text-slate-500">Proceso anfitrión Windows: </span>
                   <strong className="font-mono text-slate-900">
-                    {repositoryInfo?.operador_windows || 'Operador Windows'}
+                    {repositoryInfo?.usuario_proceso_anfitrion || 'Proceso anfitrión local'}
                   </strong>
-                </span>
-                <span className="text-slate-400">|</span>
-                <span>
-                  Modo: <strong className="text-slate-800">{repositoryInfo?.modo_concurrencia}</strong>
-                </span>
+                </div>
+                <div>
+                  <span className="text-slate-500">Origen de esta conexión: </span>
+                  <strong className="font-mono text-slate-900">
+                    {repositoryInfo?.operador_windows || 'Anfitrión local'}
+                  </strong>
+                </div>
+                <div className="sm:col-span-2 text-slate-600">
+                  <span className="text-slate-500">Base SQLite local: </span>
+                  <span className="font-mono text-slate-800">{repositoryInfo?.ruta_base_datos}</span>
+                </div>
+                <div className="sm:col-span-2 text-slate-500">
+                  {repositoryInfo?.origen_cliente}
+                </div>
               </div>
             </div>
 
@@ -325,35 +350,57 @@ export function RepositoryView({
             </div>
           </div>
 
-          {/* Configure Repository Path */}
+          {/* Configure Repository Path & Local SQLite Path */}
           <form
             onSubmit={handleSaveRepoPath}
-            className="bg-white border border-slate-200 rounded-lg p-5 flex flex-col lg:flex-row lg:items-end gap-4"
+            className="bg-white border border-slate-200 rounded-lg p-5 space-y-4"
           >
-            <div className="flex-1">
-              <label className="block text-xs font-medium text-slate-700 mb-1">
-                Ruta raíz del repositorio local o carpeta compartida (SIGED_DATA_DIR)
-              </label>
-              <input
-                type="text"
-                required
-                value={repoPathInput}
-                onChange={(e) => setRepoPathInput(e.target.value)}
-                placeholder="Ej.: \\SERVIDOR\ANAM_SIGED o D:\ANAM\SIGED_DATA"
-                className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded"
-              />
-              <p className="text-[11px] text-slate-500 mt-1">
-                Origen actual: <span className="font-mono">{repositoryInfo?.origen_configuracion}</span>. Los permisos de acceso son administrados directamente por Windows / NTFS sobre esta carpeta.
-              </p>
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Carpeta de documentos y expedientes (SIGED_DATA_DIR)
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={repoPathInput}
+                  onChange={(e) => setRepoPathInput(e.target.value)}
+                  placeholder="Ej.: D:\ANAM\SIGED_DATA (local o carpeta compartida)"
+                  className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded"
+                />
+                <p className="text-[11px] text-slate-500 mt-1">
+                  Aloja 01_EQUIPOS, 02_PLANTILLAS, 03_DOCUMENTOS_GENERADOS, 04_PROGRAMAS, 06_HISTORIAL y 07_RESPALDOS.
+                </p>
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  Carpeta LOCAL del anfitrión para base SQLite (SIGED_DB_DIR)
+                </label>
+                <input
+                  type="text"
+                  value={dbPathInput}
+                  onChange={(e) => setDbPathInput(e.target.value)}
+                  placeholder="Ej.: D:\ANAM\SIGED_DB (nunca ruta \\servidor\...)"
+                  className="w-full px-3 py-2 text-sm font-mono border border-slate-300 rounded"
+                />
+                <p className="text-[11px] text-slate-500 mt-1">
+                  Siempre debe residir en disco local del computador anfitrión para proteger SQLite WAL.
+                </p>
+              </div>
             </div>
-            <button
-              type="submit"
-              disabled={savingPath}
-              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-slate-800 border border-slate-300 hover:bg-slate-50 rounded whitespace-nowrap shrink-0"
-            >
-              <Save className="w-3.5 h-3.5" />
-              {savingPath ? 'Guardando...' : 'Guardar ruta'}
-            </button>
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-2 border-t border-slate-100">
+              <p className="text-[11px] text-slate-500">
+                Origen actual: <span className="font-mono">{repositoryInfo?.origen_configuracion}</span>. Los permisos de acceso son administrados directamente por Windows / NTFS.
+              </p>
+              <button
+                type="submit"
+                disabled={savingPath}
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-slate-800 border border-slate-300 hover:bg-slate-50 rounded whitespace-nowrap shrink-0 self-start"
+              >
+                <Save className="w-3.5 h-3.5" />
+                {savingPath ? 'Guardando...' : 'Guardar rutas'}
+              </button>
+            </div>
           </form>
 
           {/* 7 ANAM Folders Table */}

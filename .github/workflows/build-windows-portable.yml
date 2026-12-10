@@ -27,7 +27,7 @@ jobs:
           architecture: 'x64'
           cache: 'npm'
 
-      - name: Restaurar dependencias
+      - name: Restaurar dependencias reproducibles (npm ci)
         run: npm ci
 
       - name: Verificar tipos TypeScript
@@ -39,27 +39,157 @@ jobs:
           npm run build:server
 
       - name: Ejecutar pruebas de integridad SIGED
-        run: npx tsx tests/siged.test.ts
+        run: npm test
+
+      - name: Determinar versión semver del paquete
+        id: ver
+        shell: pwsh
+        run: |
+          $pkgVer = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          if ("${{ github.ref }}" -like "refs/tags/v*") {
+            $tagVer = "${{ github.ref_name }}".TrimStart('v')
+            "version=$tagVer" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          } else {
+            "version=$pkgVer" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          }
 
       - name: Empaquetar distribución portátil Windows x64 autocontenida
         env:
-          SIGED_VERSION: ${{ github.ref_name }}
+          SIGED_VERSION: ${{ steps.ver.outputs.version }}
         run: npm run package:win
 
-      - name: Verificar paquete portable generado (node.exe y server.mjs)
+      - name: Verificar binarios Windows x64, runtime aislado SQLite y prueba E2E real del paquete
         shell: pwsh
         run: |
-          if (-not (Test-Path "release-win64\SIGED-Portable\runtime\node.exe")) { throw "Falta runtime\node.exe en el paquete portable." }
-          if (-not (Test-Path "release-win64\SIGED-Portable\app\server.mjs")) { throw "Falta app\server.mjs en el paquete portable." }
-          if (-not (Test-Path "release-win64\SIGED-Portable\Iniciar-SIGED.bat")) { throw "Falta Iniciar-SIGED.bat." }
-          if (-not (Test-Path "release-win64\SIGED-Portable\Detener-SIGED.bat")) { throw "Falta Detener-SIGED.bat." }
-          Write-Host "Paquete portable Windows x64 verificado correctamente."
+          $ErrorActionPreference = 'Stop'
+          $pkgRoot = (Resolve-Path "release-win64\SIGED-Portable").Path
+          $nodeExe = Join-Path $pkgRoot "runtime\node.exe"
+          $serverMjs = Join-Path $pkgRoot "app\server.mjs"
+          $workerMjs = Join-Path $pkgRoot "app\supervisionWorker.mjs"
+          $sqliteBuild = Join-Path $pkgRoot "app\node_modules\better-sqlite3\build\Release\better_sqlite3.node"
+          $sqlitePrebuild = Join-Path $pkgRoot "app\node_modules\better-sqlite3\prebuilds\win32-x64.node"
 
-      - name: Comprimir paquete portátil versionado
+          foreach ($req in @($nodeExe, $serverMjs, $workerMjs, $sqliteBuild, $sqlitePrebuild, "$pkgRoot\app\dist\index.html", "$pkgRoot\Iniciar-SIGED.bat", "$pkgRoot\Detener-SIGED.bat", "$pkgRoot\Abrir-SIGED.html", "$pkgRoot\VERSION_PORTATIL.json")) {
+            if (-not (Test-Path $req)) { throw "Falta artefacto obligatorio del paquete portable: $req" }
+          }
+
+          $manifest = Get-Content "$pkgRoot\VERSION_PORTATIL.json" -Raw | ConvertFrom-Json
+          if (-not $manifest.runtime_node_embebido -or -not $manifest.modulo_nativo_sqlite_windows_verificado -or -not $manifest.prueba_aislada_runtime_sqlite_ejecutada) {
+            throw "VERSION_PORTATIL.json no confirma validación nativa Windows x64 completa."
+          }
+
+          # Prueba aislada sin PATH del sistema para asegurar autocontención real de runtime\node.exe + better_sqlite3.node
+          $tempRoot = Join-Path $env:RUNNER_TEMP "siged-e2e-$(Get-Random)"
+          $tempDocs = Join-Path $tempRoot "docs"
+          $tempDb = Join-Path $tempRoot "local-db"
+          $tokenFile = Join-Path $tempRoot "siged.shutdown.token"
+          $launcherHtml = Join-Path $tempRoot "Abrir-SIGED.html"
+          $stdout1 = Join-Path $tempRoot "stdout1.log"
+          $stderr1 = Join-Path $tempRoot "stderr1.log"
+          $stdout2 = Join-Path $tempRoot "stdout2.log"
+          $stderr2 = Join-Path $tempRoot "stderr2.log"
+          New-Item -ItemType Directory -Path $tempDocs, $tempDb -Force | Out-Null
+
+          $oldPath = $env:PATH
+          $env:PATH = ""
+          try {
+            $env:NODE_ENV = "production"
+            $env:PORT = "3199"
+            $env:HOST = "127.0.0.1"
+            $env:SIGED_DATA_DIR = $tempDocs
+            $env:SIGED_DB_DIR = $tempDb
+            $env:SIGED_SHUTDOWN_TOKEN_FILE = $tokenFile
+            $env:SIGED_LAUNCHER_HTML = $launcherHtml
+
+            $proc1 = Start-Process -FilePath $nodeExe -ArgumentList "server.mjs" -WorkingDirectory "$pkgRoot\app" -PassThru -NoNewWindow -RedirectStandardOutput $stdout1 -RedirectStandardError $stderr1
+            $ready = $false
+            for ($i = 0; $i -lt 30; $i++) {
+              Start-Sleep -Milliseconds 300
+              try {
+                $h = Invoke-RestMethod -Uri "http://127.0.0.1:3199/api/health" -TimeoutSec 2
+                if ($h.ok) { $ready = $true; break }
+              } catch {}
+            }
+            if (-not $ready) {
+              Get-Content $stderr1 -ErrorAction SilentlyContinue
+              throw "El servidor portátil no respondió en /api/health."
+            }
+
+            if (-not (Test-Path $launcherHtml)) { throw "No se generó Abrir-SIGED.html dinámico." }
+
+            # Crear equipo real y verificar respaldo
+            $eqBody = @{
+              codigo_interno = "CI-WIN-001"
+              nombre = "Balanza Prueba CI Windows"
+              marca = "Mettler"
+              modelo = "XPR"
+              numero_serie = "SN-CI-001"
+              categoria_equipo = "Instrumentos de medición"
+              area = "Metrología y Masas"
+              ubicacion = "Lab CI"
+              responsable = "Analista CI"
+              fecha_ingreso = "2026-12-10"
+              estado_operativo = "Operativo"
+            } | ConvertTo-Json
+            $created = Invoke-RestMethod -Uri "http://127.0.0.1:3199/api/equipment" -Method Post -ContentType "application/json; charset=utf-8" -Body $eqBody
+            if ($created.codigo_interno -ne "CI-WIN-001") { throw "No se creó el equipo de prueba." }
+
+            $bak = Invoke-RestMethod -Uri "http://127.0.0.1:3199/api/repository/backup" -Method Post
+            if (-not $bak.sqliteFileName) { throw "El respaldo SQLite no devolvió sqliteFileName." }
+
+            # Verificar que shutdown SIN token es rechazado con 403
+            $rejected = $false
+            try {
+              Invoke-RestMethod -Uri "http://127.0.0.1:3199/api/system/shutdown" -Method Post | Out-Null
+            } catch {
+              if ($_.Exception.Response.StatusCode.value__ -eq 403) { $rejected = $true }
+            }
+            if (-not $rejected) { throw "POST /api/system/shutdown sin token debe retornar 403." }
+
+            # Apagar limpiamente CON token
+            $tok = (Get-Content $tokenFile -Raw).Trim()
+            Invoke-RestMethod -Uri "http://127.0.0.1:3199/api/system/shutdown" -Method Post -Headers @{ "x-siged-shutdown-token" = $tok } | Out-Null
+            $proc1.WaitForExit(8000) | Out-Null
+
+            # Reiniciar y comprobar persistencia en siged.sqlite
+            $proc2 = Start-Process -FilePath $nodeExe -ArgumentList "server.mjs" -WorkingDirectory "$pkgRoot\app" -PassThru -NoNewWindow -RedirectStandardOutput $stdout2 -RedirectStandardError $stderr2
+            $ready2 = $false
+            for ($i = 0; $i -lt 30; $i++) {
+              Start-Sleep -Milliseconds 300
+              try {
+                $h2 = Invoke-RestMethod -Uri "http://127.0.0.1:3199/api/health" -TimeoutSec 2
+                if ($h2.ok) { $ready2 = $true; break }
+              } catch {}
+            }
+            if (-not $ready2) { throw "El servidor portátil no reinició correctamente." }
+            $list = Invoke-RestMethod -Uri "http://127.0.0.1:3199/api/equipment"
+            if (-not ($list | Where-Object { $_.codigo_interno -eq "CI-WIN-001" })) {
+              throw "El equipo CI-WIN-001 no persistió tras el reinicio."
+            }
+            $tok2 = (Get-Content $tokenFile -Raw).Trim()
+            Invoke-RestMethod -Uri "http://127.0.0.1:3199/api/system/shutdown" -Method Post -Headers @{ "x-siged-shutdown-token" = $tok2 } | Out-Null
+            $proc2.WaitForExit(8000) | Out-Null
+          } finally {
+            $env:PATH = $oldPath
+            Remove-Item -Path $tempRoot -Recurse -Force -ErrorAction SilentlyContinue
+          }
+          Write-Host "Paquete portátil Windows x64 verificado con éxito en runtime aislado."
+
+      - name: Comprimir y validar paquete portátil versionado
         shell: pwsh
         run: |
-          $ver = if ("${{ github.ref_name }}" -match "^v") { "${{ github.ref_name }}" } else { "v2.0.0-${{ github.run_number }}" }
-          Compress-Archive -Path "release-win64\SIGED-Portable\*" -DestinationPath "release-win64\SIGED-$ver-win-x64-portable.zip" -Force
+          $ver = "${{ steps.ver.outputs.version }}"
+          $zipName = if ("${{ github.ref }}" -like "refs/tags/v*") {
+            "SIGED-v$ver-win-x64-portable.zip"
+          } else {
+            "SIGED-v$ver-${{ github.run_number }}-win-x64-portable.zip"
+          }
+          $zipPath = "release-win64\$zipName"
+          Compress-Archive -Path "release-win64\SIGED-Portable\*" -DestinationPath $zipPath -Force
+          if (-not (Test-Path $zipPath) -or ((Get-Item $zipPath).Length -lt 1MB)) {
+            throw "El archivo ZIP generado está vacío o incompleto."
+          }
+          Write-Host "ZIP generado: $zipPath ($([math]::Round((Get-Item $zipPath).Length / 1MB, 2)) MB)"
 
       - name: Publicar artefacto de compilación
         uses: actions/upload-artifact@v4

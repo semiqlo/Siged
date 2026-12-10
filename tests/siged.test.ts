@@ -23,12 +23,17 @@ async function runTests() {
     hydratePrograms,
     hydrateWordTemplates,
     loadDemoData,
+    SIGED_VERSION,
     suggestIdentificationForm,
   } = await import('../server/database.js');
   const { default: Database } = await import('better-sqlite3');
   const { generateDocumentFromMasterTemplate } = await import('../server/docxEngine.js');
   const {
+    isLoopbackAddress,
+    isUncPath,
     resolveConfinedPath,
+    resolveRequestActor,
+    saveConfiguredRepositoryRoot,
     saveProgramFile,
     STORAGE_PATHS,
     writeRepositoryBackupFiles,
@@ -37,7 +42,8 @@ async function runTests() {
 
   const db = getDb();
 
-  // 1. Clean start & ANAM folder structure + default settings
+  // 1. Clean start & ANAM folder structure + default settings + version unification
+  assert.equal(SIGED_VERSION, '2.1.0', 'La versión del núcleo debe corresponder a 2.1.0.');
   const initialCount = (db.prepare('SELECT COUNT(*) as c FROM equipment').get() as { c: number }).c;
   assert.equal(initialCount, 0, 'Una instalación limpia no debe inventar equipos ficticios.');
 
@@ -57,12 +63,39 @@ async function runTests() {
   assert.ok(fs.existsSync(STORAGE_PATHS.dbFile), 'La base de datos debe ubicarse en 05_BASE_DATOS/siged.sqlite.');
 
   const settings = getSettings(db);
+  assert.equal(settings.version_sistema, SIGED_VERSION, 'La versión en settings debe coincidir con package.json.');
   assert.equal(settings.supervision_habilitada, false, 'El envío diario automático debe iniciar deshabilitado por defecto.');
 
   const usersTable = db
     .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='users'")
     .get();
   assert.equal(usersTable, undefined, 'Una instalación nueva no debe crear tabla users ni requerir login.');
+
+  // 1b. Security & Storage Architecture validations (host vs LAN attribution + never SQLite WAL on UNC)
+  assert.equal(isUncPath('\\\\SERVIDOR\\ANAM_SIGED'), true);
+  assert.equal(isUncPath('D:\\ANAM\\SIGED_DATA'), false);
+  assert.equal(isLoopbackAddress('127.0.0.1'), true);
+  assert.equal(isLoopbackAddress('::ffff:127.0.0.1'), true);
+  assert.equal(isLoopbackAddress('192.168.10.25'), false);
+
+  const hostActor = resolveRequestActor('127.0.0.1');
+  const lanActor = resolveRequestActor('::ffff:10.20.30.45');
+  assert.equal(hostActor.isLocalHost, true);
+  assert.equal(lanActor.isLocalHost, false);
+  assert.equal(lanActor.prefillResponsible, '', 'Un cliente LAN remoto no debe asumir el usuario Windows del anfitrión.');
+  assert.ok(lanActor.auditUser.includes('10.20.30.45'), 'La auditoría debe registrar la IP real de origen en LAN.');
+
+  const prevEnvDataDir = process.env.SIGED_DATA_DIR;
+  delete process.env.SIGED_DATA_DIR;
+  try {
+    assert.throws(
+      () => saveConfiguredRepositoryRoot(tmpDir, '\\\\SERVIDOR\\SQLiteInseguro'),
+      /SMB\/UNC/i,
+      'Debe rechazar configurar siged.sqlite en una ruta compartida SMB/UNC.'
+    );
+  } finally {
+    process.env.SIGED_DATA_DIR = prevEnvDataDir;
+  }
 
   // 2. Complete 35+ EPA000018 annexes & Master Applicability Matrix
   const docTypes = db.prepare('SELECT id, codigo FROM document_types WHERE activo = 1').all() as Array<{
