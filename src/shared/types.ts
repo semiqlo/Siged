@@ -183,6 +183,7 @@ export interface ApplicabilityRule {
   plantilla_disponible: boolean;
   estado_validacion: MatrixValidationStatus;
   regla_activa: boolean;
+  referencia_fuente: string;
   observaciones: string;
   actualizado_en: string;
 }
@@ -274,6 +275,7 @@ export interface WordTemplate {
   nombre: string;
   formato: TemplateFormat;
   estado_validacion: TemplateValidationStatus;
+  referencia_validacion: string;
   hoja_excel?: string | null;
   revision_institucional: string;
   fecha_revision: string;

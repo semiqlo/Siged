@@ -474,7 +474,7 @@ export function ensureDefaultMasterTemplates(): DefaultMasterTemplateSeed[] {
     },
     {
       tipoCodigo: 'FT-EQ',
-      estadoValidacion: 'Validada',
+      estadoValidacion: 'Pendiente de validación',
       blueprint: {
         fileName: 'FOR-LAB-01_Ficha_Tecnica_Equipo_Rev04.docx',
         codigoDocumental: 'FOR-LAB-01',
@@ -528,6 +528,7 @@ export function ensureDefaultMasterTemplates(): DefaultMasterTemplateSeed[] {
         'Sección de firmas físicas/electrónicas manuales',
       ],
       limitaciones: [
+        'Plantilla base SIGED: no se ha cotejado con el formato Word institucional original. No utilizar como formato oficial hasta validación documental.',
         'Las firmas gráficas PNG nunca se insertan automáticamente; deben aplicarse manualmente fuera de SIGED y luego incorporarse como versión firmada.',
       ],
     },

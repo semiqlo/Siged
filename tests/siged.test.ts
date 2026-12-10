@@ -106,6 +106,24 @@ async function runTests() {
 
   const rules = hydrateApplicabilityRules(db);
   assert.ok(rules.some((r) => r.estado_validacion === 'Pendiente de validación'), 'Debe conservar reglas pendientes sin inventar obligatoriedad.');
+  assert.equal(rules.some((r) => r.regla_activa), false, 'Sin la fuente institucional controlada, ninguna regla precargada debe activarse.');
+  assert.ok(
+    db.prepare("SELECT 1 FROM pragma_table_info('applicability_rules') WHERE name = 'referencia_fuente'").get(),
+    'La matriz debe persistir una referencia verificable de fuente.'
+  );
+  db.prepare(`
+    UPDATE applicability_rules
+    SET regla_activa = 1, estado_validacion = 'Obligatorio'
+    WHERE codigo_documento = 'E000023'
+  `).run();
+  const legacyRule = hydrateApplicabilityRules(db).find((r) => r.codigo_documento === 'E000023');
+  assert.equal(legacyRule?.estado_validacion, 'Pendiente de validación', 'Las reglas históricas sin fuente se deben presentar como pendientes.');
+  assert.equal(legacyRule?.regla_activa, false, 'Las reglas históricas sin fuente no deben considerarse activas.');
+  assert.equal(
+    (db.prepare("SELECT regla_activa FROM applicability_rules WHERE codigo_documento = 'E000023'").get() as { regla_activa: number }).regla_activa,
+    1,
+    'La compatibilidad no debe sobrescribir el estado almacenado de instalaciones existentes.'
+  );
   assert.ok(
     suggestIdentificationForm('Instrumentos de medición', 'Logística y Muestreo').includes('E000023'),
     'Logística y Muestreo debe sugerir E000023.'
@@ -161,6 +179,35 @@ async function runTests() {
 
   generateEquipmentChecklistFromMatrix(db, realEqId, 'Instrumentos de medición', 'Metrología y Masas');
   let chk = hydrateChecklist(db, realEqId);
+  assert.equal(chk.length, 0, 'Las reglas pendientes no deben generar requisitos documentales automáticos.');
+
+  // Legacy checklist rows from previously active rules must not keep an
+  // unverified obligation visible as mandatory after the source guard is added.
+  const legacyE1Rule = db
+    .prepare("SELECT base_normativa FROM applicability_rules WHERE codigo_documento = 'E000001'")
+    .get() as { base_normativa: string };
+  const e000001Id = docTypes.find((d) => d.codigo === 'E000001')!.id;
+  db.prepare(`
+    INSERT INTO checklist_items (
+      equipo_id, tipo_documental_id, aplicabilidad, estado_documental,
+      regla_validada, referencia_documental, observacion
+    ) VALUES (?, ?, 'Obligatorio', 'Pendiente', 1, ?, 'Regla anterior')
+  `).run(realEqId, e000001Id, legacyE1Rule.base_normativa);
+  chk = hydrateChecklist(db, realEqId);
+  assert.equal(chk[0]?.aplicabilidad, 'Condicional', 'El checklist legado debe bajar a condicional hasta cotejar la fuente.');
+  assert.equal(chk[0]?.regla_validada, false, 'El checklist legado debe indicar que su regla no está validada.');
+  assert.equal(computeEquipmentDocumentarySummary(chk).estadoGeneral, 'Pendiente', 'Un requisito legado sin fuente no debe permitir estado completo.');
+  db.prepare('DELETE FROM checklist_items WHERE equipo_id = ? AND tipo_documental_id = ?').run(realEqId, e000001Id);
+
+  // Simulate explicit review of two rules to retain coverage of the validated-rule flow.
+  db.prepare(`
+    UPDATE applicability_rules
+    SET regla_activa = 1, estado_validacion = 'Obligatorio',
+        referencia_fuente = 'EPA000018 Rev. 26 §6.1.5 (fuente verificada en prueba)'
+    WHERE codigo_documento IN ('E000001', 'E000002')
+  `).run();
+  generateEquipmentChecklistFromMatrix(db, realEqId, 'Instrumentos de medición', 'Metrología y Masas');
+  chk = hydrateChecklist(db, realEqId);
   assert.ok(
     chk.some((c) => c.tipo_documental_codigo === 'E000001') &&
       chk.some((c) => c.tipo_documental_codigo === 'E000002'),
@@ -270,6 +317,7 @@ async function runTests() {
   const forLab = templates.find((t) => t.codigo_documental === 'FOR-LAB-01');
   const excelE2 = templates.find((t) => t.codigo_documental === 'E000002' && t.formato === 'EXCEL');
   assert.ok(forLab && forLab.integridad_verificada, 'La plantilla Word FOR-LAB-01 debe verificar SHA-256.');
+  assert.equal(forLab?.estado_validacion, 'Pendiente de validación', 'Una plantilla generada localmente no debe presentarse como formato institucional validado.');
   assert.ok(excelE2 && excelE2.integridad_verificada, 'La plantilla Excel E000002 debe verificar SHA-256.');
 
   const genWord = generateDocumentFromMasterTemplate({

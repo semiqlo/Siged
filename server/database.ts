@@ -179,6 +179,7 @@ function initSchema(db: Database.Database): void {
       plantilla_disponible INTEGER NOT NULL DEFAULT 0,
       estado_validacion TEXT NOT NULL DEFAULT 'Pendiente de validación',
       regla_activa INTEGER NOT NULL DEFAULT 0,
+      referencia_fuente TEXT NOT NULL DEFAULT '',
       observaciones TEXT NOT NULL DEFAULT '',
       actualizado_en TEXT NOT NULL DEFAULT (datetime('now')),
       UNIQUE(codigo_documento, categoria_equipo, area_aplicacion)
@@ -229,6 +230,7 @@ function initSchema(db: Database.Database): void {
       hoja_excel TEXT,
       revision_institucional TEXT NOT NULL,
       fecha_revision TEXT NOT NULL,
+      referencia_validacion TEXT NOT NULL DEFAULT '',
       tipo_documental_id INTEGER NOT NULL REFERENCES document_types(id),
       nombre_archivo_maestro TEXT NOT NULL,
       sha256_maestro TEXT NOT NULL,
@@ -375,10 +377,17 @@ function runNonDestructiveMigrations(db: Database.Database): void {
     db.exec("ALTER TABLE word_templates ADD COLUMN formato TEXT NOT NULL DEFAULT 'WORD'");
   }
   if (!tplCols.has('estado_validacion')) {
-    db.exec("ALTER TABLE word_templates ADD COLUMN estado_validacion TEXT NOT NULL DEFAULT 'Validada'");
+    db.exec("ALTER TABLE word_templates ADD COLUMN estado_validacion TEXT NOT NULL DEFAULT 'Pendiente de validación'");
   }
   if (!tplCols.has('hoja_excel')) {
     db.exec('ALTER TABLE word_templates ADD COLUMN hoja_excel TEXT');
+  }
+  if (!tplCols.has('referencia_validacion')) {
+    db.exec("ALTER TABLE word_templates ADD COLUMN referencia_validacion TEXT NOT NULL DEFAULT ''");
+  }
+  const ruleCols = getTableColumns(db, 'applicability_rules');
+  if (!ruleCols.has('referencia_fuente')) {
+    db.exec("ALTER TABLE applicability_rules ADD COLUMN referencia_fuente TEXT NOT NULL DEFAULT ''");
   }
 
   // Ensure supervision automatic email sending stays disabled by default on ANAM evolution unless explicitly enabled
@@ -389,6 +398,26 @@ function runNonDestructiveMigrations(db: Database.Database): void {
     db.prepare("INSERT OR REPLACE INTO settings (key, value) VALUES ('anam_epa18_v2_applied', '1')").run();
   } else {
     db.prepare('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)').run('version_sistema', SIGED_VERSION);
+  }
+
+  const generatedTemplateEvidenceMigration = db
+    .prepare("SELECT value FROM settings WHERE key = 'generated_template_source_validation_v1'")
+    .get();
+  if (!generatedTemplateEvidenceMigration) {
+    db.transaction(() => {
+      db.prepare(`
+        UPDATE word_templates
+        SET estado_validacion = 'Pendiente de validación'
+        WHERE nombre_archivo_maestro IN (
+          'E000001_Recepcion_Verificacion_Equipos_Base.docx',
+          'FOR-LAB-01_Ficha_Tecnica_Equipo_Rev04.docx'
+        )
+      `).run();
+      db.prepare(`
+        INSERT OR IGNORE INTO settings (key, value)
+        VALUES ('generated_template_source_validation_v1', '1')
+      `).run();
+    })();
   }
 }
 
@@ -478,10 +507,12 @@ function seedCatalogsAndTemplates(db: Database.Database): void {
   }
 
   // Seed Master Applicability Matrix (EPA000018 Rev. 26)
-  // Validated rules ONLY where documented; unverified rules/frequencies strictly tagged 'Pendiente de validación' and regla_activa = 0
+  // No controlled source copy is distributed with this repository. Seed all
+  // applicability rules as pending/inactive; activate only after an authorized
+  // reviewer records the exact source reference in the matrix.
   const matrixSeed: Array<[string, string, string, string, string, string, number | null, string, number, MatrixValidationStatus, number, string]> = [
-    ['E000002', 'Registro de equipos', 'Instrumentos de medición', 'Todas', 'Alta inicial del instrumento (excepto Logística y Muestreo)', 'Por alta / actualización', null, 'EPA000018 §6.1.5', 1, 'Obligatorio', 1, 'Registro base obligatorio para instrumentos del laboratorio.'],
-    ['E000002', 'Registro de equipos', 'Equipos de servicios generales', 'Todas', 'Alta inicial del equipo (excepto Logística y Muestreo)', 'Por alta / actualización', null, 'EPA000018 §6.1.5', 1, 'Obligatorio', 1, 'Registro base obligatorio para equipos de servicios generales.'],
+    ['E000002', 'Registro de equipos', 'Instrumentos de medición', 'Todas', 'Alta inicial del instrumento (excepto Logística y Muestreo)', 'Pendiente de validación', null, 'EPA000018 §6.1.5', 1, 'Pendiente de validación', 0, 'Validar requisito contra la copia controlada del procedimiento y anexos.'],
+    ['E000002', 'Registro de equipos', 'Equipos de servicios generales', 'Todas', 'Alta inicial del equipo (excepto Logística y Muestreo)', 'Pendiente de validación', null, 'EPA000018 §6.1.5', 1, 'Pendiente de validación', 0, 'Validar requisito contra la copia controlada del procedimiento y anexos.'],
     ['E000023', 'Registro de Equipos Logística y Muestreo', 'Todos', 'Logística y Muestreo', 'Aplica únicamente a equipos asignados al área Logística y Muestreo', 'Por alta / actualización', null, 'EPA000018 §6.1.5', 0, 'Condicional', 1, 'Reemplaza o complementa a E000002 en Logística y Muestreo.'],
     ['E000077', 'Registro de Patrones de Laboratorio', 'Patrones físicos', 'Todas', 'Aplica a todo patrón físico de referencia', 'Por alta / actualización', null, 'EPA000018 §6.1.5', 0, 'Obligatorio', 1, 'Registro específico de patrones físicos (§6.1.5).'],
     ['E000076', 'Inventario de Instrumentos', 'Instrumentos de medición', 'Todas', 'Consolidado general de inventario de instrumentos', 'Por actualización de inventario', null, 'EPA000018 §6.1.5', 0, 'Condicional', 1, 'Registro general del inventario.'],
@@ -522,6 +553,19 @@ function seedCatalogsAndTemplates(db: Database.Database): void {
     ['E000033', 'Verificación de horno mufla', 'Equipos de servicios generales', 'Todas', 'Aplica únicamente a hornos mufla', 'Pendiente de validación', null, 'EPA000018', 0, 'Pendiente de validación', 0, 'Validar frecuencia documental.'],
     ['E000034', 'Verificación de baños termorregulados', 'Equipos de servicios generales', 'Todas', 'Aplica únicamente a baños termorregulados', 'Pendiente de validación', null, 'EPA000018', 0, 'Pendiente de validación', 0, 'Validar frecuencia documental.'],
   ];
+
+  // The repository does not include the controlled institutional procedure.
+  // Keep every seeded applicability decision visible but inactive until its
+  // exact source has been checked and recorded by an authorized reviewer.
+  for (const rule of matrixSeed) {
+    rule[5] = 'Pendiente de validación';
+    rule[6] = null;
+    rule[9] = 'Pendiente de validación';
+    rule[10] = 0;
+    if (!rule[11].includes('Fuente institucional pendiente de cotejo')) {
+      rule[11] += ' Fuente institucional pendiente de cotejo.';
+    }
+  }
 
   const insertRule = db.prepare(`
     INSERT OR IGNORE INTO applicability_rules (
@@ -586,6 +630,7 @@ export function generateEquipmentChecklistFromMatrix(
     .prepare(`
       SELECT * FROM applicability_rules
       WHERE regla_activa = 1
+        AND length(trim(referencia_fuente)) >= 12
         AND estado_validacion IN ('Obligatorio', 'Condicional', 'Opcional')
         AND categoria_equipo != 'Programa general'
         AND (categoria_equipo = 'Todos' OR categoria_equipo = ?)
@@ -1027,10 +1072,12 @@ export function computeEquipmentDocumentarySummary(items: ChecklistItem[]): {
     (i) => i.aplicabilidad === 'Obligatorio' && i.estado_automatico === 'Pendiente'
   ).length;
   const enRevision = applicable.filter((i) => i.estado_automatico === 'En revisión').length;
+  const reglasPendientes = applicable.some((i) => !i.regla_validada);
 
   let estadoGeneral: DocumentaryControlStatus = 'Completo';
   if (vencidos > 0) estadoGeneral = 'Vencido';
   else if (pendientesObligatorios > 0) estadoGeneral = 'Pendiente';
+  else if (reglasPendientes) estadoGeneral = 'Pendiente';
   else if (enRevision > 0) estadoGeneral = 'En revisión';
 
   return {
@@ -1201,6 +1248,7 @@ export function hydrateWordTemplates(db: Database.Database): WordTemplate[] {
     formato: TemplateFormat;
     estado_validacion: TemplateValidationStatus;
     hoja_excel: string | null;
+    referencia_validacion: string;
     revision_institucional: string;
     fecha_revision: string;
     tipo_documental_id: number;
@@ -1233,6 +1281,7 @@ export function hydrateWordTemplates(db: Database.Database): WordTemplate[] {
       formato,
       estado_validacion: r.estado_validacion || 'Pendiente de validación',
       hoja_excel: r.hoja_excel,
+      referencia_validacion: r.referencia_validacion || '',
       revision_institucional: r.revision_institucional,
       fecha_revision: r.fecha_revision,
       tipo_documental_id: r.tipo_documental_id,
@@ -1309,6 +1358,24 @@ export function hydrateChecklist(db: Database.Database, equipoId?: number): Chec
            e.area AS equipo_area,
            dt.codigo AS tipo_documental_codigo,
            dt.nombre AS tipo_documental_nombre,
+           EXISTS (
+             SELECT 1 FROM applicability_rules ar
+             WHERE ar.codigo_documento = dt.codigo
+               AND ar.base_normativa = c.referencia_documental
+               AND length(trim(ar.referencia_fuente)) < 12
+               AND (ar.categoria_equipo = 'Todos' OR ar.categoria_equipo = e.categoria_equipo)
+               AND (ar.area_aplicacion = 'Todas' OR lower(ar.area_aplicacion) = lower(e.area))
+               AND NOT EXISTS (
+                 SELECT 1 FROM applicability_rules ar_valid
+                 WHERE ar_valid.codigo_documento = dt.codigo
+                   AND ar_valid.base_normativa = c.referencia_documental
+                   AND ar_valid.regla_activa = 1
+                   AND ar_valid.estado_validacion IN ('Obligatorio', 'Condicional', 'Opcional')
+                   AND length(trim(ar_valid.referencia_fuente)) >= 12
+                   AND (ar_valid.categoria_equipo = 'Todos' OR ar_valid.categoria_equipo = e.categoria_equipo)
+                   AND (ar_valid.area_aplicacion = 'Todas' OR lower(ar_valid.area_aplicacion) = lower(e.area))
+               )
+           ) AS regla_fuente_pendiente,
            (
              SELECT d.id FROM documents d
              WHERE d.equipo_id = c.equipo_id AND d.tipo_documental_id = c.tipo_documental_id AND d.es_vigente = 1
@@ -1334,19 +1401,32 @@ export function hydrateChecklist(db: Database.Database, equipoId?: number): Chec
     JOIN document_types dt ON dt.id = c.tipo_documental_id
     ${whereClause}
     ORDER BY e.codigo_interno ASC, dt.codigo ASC
-  `).all(...params) as Array<Omit<ChecklistItem, 'regla_validada' | 'estado_automatico'> & { regla_validada: number }>;
+  `).all(...params) as Array<
+    Omit<ChecklistItem, 'regla_validada' | 'estado_automatico'> & {
+      regla_validada: number;
+      regla_fuente_pendiente: number;
+    }
+  >;
 
-  return rows.map((r) => ({
-    ...r,
-    regla_validada: r.regla_validada === 1,
-    estado_automatico: computeChecklistAutomaticStatus({
-      aplicabilidad: r.aplicabilidad,
-      documentoVigenteId: r.documento_vigente_id,
-      documentoVigenteEstado: r.documento_vigente_estado,
-      documentoVigenteVencimiento: r.documento_vigente_vencimiento,
-      todayStr,
-    }),
-  }));
+  return rows.map((r) => {
+    const reglaFuentePendiente = r.regla_fuente_pendiente === 1;
+    const aplicabilidad = reglaFuentePendiente ? 'Condicional' : r.aplicabilidad;
+    return {
+      ...r,
+      aplicabilidad,
+      observacion: reglaFuentePendiente
+        ? `${r.observacion}${r.observacion ? ' ' : ''}Requisito histórico pendiente de cotejo con la fuente controlada.`
+        : r.observacion,
+      regla_validada: r.regla_validada === 1 && !reglaFuentePendiente,
+      estado_automatico: computeChecklistAutomaticStatus({
+        aplicabilidad,
+        documentoVigenteId: r.documento_vigente_id,
+        documentoVigenteEstado: r.documento_vigente_estado,
+        documentoVigenteVencimiento: r.documento_vigente_vencimiento,
+        todayStr,
+      }),
+    };
+  });
 }
 
 export function hydrateApplicabilityRules(db: Database.Database): ApplicabilityRule[] {
@@ -1358,11 +1438,18 @@ export function hydrateApplicabilityRules(db: Database.Database): ApplicabilityR
       regla_activa: number;
     }
   >;
-  return rows.map((r) => ({
-    ...r,
-    plantilla_disponible: r.plantilla_disponible === 1,
-    regla_activa: r.regla_activa === 1,
-  }));
+  return rows.map((r) => {
+    const hasTraceableSource = r.referencia_fuente.trim().length >= 12;
+    return {
+      ...r,
+      estado_validacion:
+        !hasTraceableSource && r.estado_validacion !== 'No aplica'
+          ? 'Pendiente de validación'
+          : r.estado_validacion,
+      plantilla_disponible: r.plantilla_disponible === 1,
+      regla_activa: r.regla_activa === 1 && hasTraceableSource,
+    };
+  });
 }
 
 export function hydratePrograms(db: Database.Database): LaboratoryProgram[] {

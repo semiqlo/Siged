@@ -8,9 +8,9 @@
 - **Decisión**: Separar `SIGED_DATA_DIR` (carpetas documentales `01..04`, `06..07`) de `SIGED_DB_DIR` (`05_BASE_DATOS/siged.sqlite`), rechazando en tiempo de configuración y arranque cualquier ruta SMB/UNC (`\\...` o `//...`) para la base SQLite.
 - **Motivo**: Evitar corrupción irreversible de archivos SQLite WAL sobre SMB/UNC mientras se permite almacenar documentos en una ubicación persistente o compartida si el laboratorio lo requiere.
 
-## ADR-003: Matriz selectiva EPA000018 Rev. 26 sin reglas ni frecuencias inventadas
-- **Decisión**: Sembrar los 35 anexos oficiales y reglas explícitas en `applicability_rules`, generando requisitos automáticos solo desde reglas validadas y activas, manteniendo las demás como `Pendiente de validación`.
-- **Motivo**: Preservar rigor normativo estricto y evitar exigir documentos inexistentes o incorrectos a categorías distintas de equipos.
+## ADR-003: Matriz selectiva EPA000018 Rev. 26 con validación trazable de fuentes
+- **Decisión**: Mantener el catálogo de documentos y reglas en `applicability_rules`; generar requisitos automáticos solo desde reglas activas y con referencia a la fuente controlada. Mientras esa referencia no exista, SIGED trata las reglas como `Pendiente de validación` e inactivas en la interfaz y en la generación de checklists, sin reescribir los estados almacenados de instalaciones existentes.
+- **Motivo**: El código y la documentación del repositorio no son evidencia suficiente para confirmar obligaciones, categorías o frecuencias. Se evita convertir supuestos en requisitos operativos.
 
 ## ADR-004: Firmas manuales y protección de plantillas Word/Excel/PDF
 - **Decisión**: Nunca insertar imágenes PNG de firma automáticamente; controlar el estado de firma manualmente y verificar SHA-256 antes de generar `.docx`/`.xlsx`.

@@ -234,7 +234,8 @@ function validatePortablePackage({
         import Database from './node_modules/better-sqlite3/lib/index.js';
         const db = new Database(${JSON.stringify(dbPath)});
         db.pragma('journal_mode = WAL');
-        db.exec('CREATE TABLE IF NOT EXISTS t (id INTEGER PRIMARY KEY, v TEXT); INSERT INTO t (v) VALUES ("ok");');
+        db.exec('CREATE TABLE IF NOT EXISTS t (id INTEGER PRIMARY KEY, v TEXT);');
+        db.prepare('INSERT INTO t (v) VALUES (?)').run('ok');
         await db.backup(${JSON.stringify(bakPath)});
         db.pragma('wal_checkpoint(TRUNCATE)');
         db.close();
