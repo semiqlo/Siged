@@ -15,3 +15,12 @@
 ## ADR-004: Firmas manuales y protección de plantillas Word/Excel/PDF
 - **Decisión**: Nunca insertar imágenes PNG de firma automáticamente; controlar el estado de firma manualmente y verificar SHA-256 antes de generar `.docx`/`.xlsx`.
 - **Motivo**: Respetar íntegramente los formatos oficiales institucionales de ANAM.
+
+## ADR-005: Respaldo consistente vía SQLite Online Backup API (`db.backup()`)
+- **Decisión**: Reemplazar la copia directa de archivo (`fs.copyFileSync`) por `await db.backup()` junto con copia de `01_EQUIPOS`..`04_PROGRAMAS` y manifiesto SHA-256.
+- **Motivo**: En modo WAL, copiar `siged.sqlite` mientras el servidor está abierto omite transacciones recientes contenidas en `siged.sqlite-wal`.
+
+## ADR-006: Empaquetado portable con servidor precompilado (`esbuild`) y control de PID
+- **Decisión**: Compilar `server.ts` hacia `app/server.mjs` sin `tsx` ni dependencias de desarrollo, validar arranque vía `/api/health` y detener el servicio por endpoint local (`/api/system/shutdown`) y PID registrado (`logs/siged.pid`).
+- **Motivo**: Garantizar arranque portable real sin requerir `npm`/`npx`, impedir cierres globales con `taskkill /IM node.exe` y asegurar checkpoint WAL antes de cerrar.
+

@@ -1,5 +1,11 @@
 # Registro de Cambios (Changelog) — SIGED
 
+## [2.1.0] — 2026-12-10
+### Reingeniería, limpieza profunda y distribución portable Windows
+- **Limpieza de código y dependencias**: Eliminadas dependencias sin uso (`@google/genai`, `motion`, `autoprefixer`), ruta muerta `GET /api/dashboard`, helpers de contraseñas (`hashPassword`, `verifyPassword`), creación de tabla `users`, consultas a `users` en `supervision.ts` y variables obsoletas en `.env.example`.
+- **Respaldo SQLite seguro y cierre limpio**: Reemplazada la copia directa en caliente por `db.backup()` (SQLite Online Backup API) más respaldo de carpetas documentales en `07_RESPALDOS/`, y agregado `closeDb()` con `wal_checkpoint(TRUNCATE)` ante señales o `/api/system/shutdown`.
+- **Paquete portable autocontenido**: Servidor precompilado con `esbuild` (`dist-server/server.mjs`), lanzadores `Iniciar-SIGED.bat` (instancia única + espera `/api/health` + apertura automática de Chrome) y `Detener-SIGED.bat` (apagado por API/PID específico), `Abrir-SIGED.html` para red ANAM, `Crear-Acceso-Directo.ps1`/`.bat` y manuales (`LEEME.txt`, `MANUAL_USO.txt`, `MANUAL_ACTUALIZACION.txt`).
+
 ## [2.0.0] — 2026-12-10
 ### Evolución ANAM — Gestor Documental Local sobre Carpeta Compartida
 - **Cero login propio**: Eliminado el sistema interno de usuarios, contraseñas y RBAC; permisos delegados a Windows/carpeta compartida con registro del operador Windows en auditoría.
@@ -11,3 +17,4 @@
 
 ## [1.1.0] — 2026-12-10
 - Revisión UX/UI Opción B, pantalla inicial en inventario y carga documental simplificada.
+

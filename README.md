@@ -19,11 +19,15 @@ Aplicación local de escritorio/servidor portátil para **ANAM**, diseñada con 
 - `04_PROGRAMAS/<AÑO>/`: Programas generales anuales del laboratorio (`E000004`, `E000032`, `E000018`, `E000044`, `C000123`).
 - `05_BASE_DATOS/siged.sqlite`: Base de datos SQLite en modo WAL administrada por el servidor central local.
 - `06_HISTORIAL/`: Exportaciones de historial.
-- `07_RESPALDOS/`: Instantáneas completas JSON + copia de `siged.sqlite`.
+- `07_RESPALDOS/`: Instantáneas completas (JSON + respaldo SQLite consistente mediante Online Backup API + copia de carpetas documentales).
 
-## Uso en carpeta compartida Windows (multi-PC)
+## Operación portable en Windows y uso en red local ANAM
 
-Para evitar corrupción de SQLite por acceso simultáneo vía SMB, ejecute `Iniciar-SIGED-Portatil.bat` en el equipo anfitrión que aloja la carpeta compartida y abra la aplicación desde los demás computadores mediante navegador web en `http://<IP_DEL_ANFITRION>:3000`.
+1. Copie el paquete `SIGED-Portable` generado en Windows x64 (incluye `runtime/node.exe`, `app/server.mjs` y `app/dist/`).
+2. Ejecute **`Iniciar-SIGED.bat`** en un único computador anfitrión. El lanzador verifica instancia única, espera `/api/health`, actualiza `Abrir-SIGED.html` y abre Google Chrome automáticamente sin login.
+3. Otros puestos de ANAM en la misma red local abren `Abrir-SIGED.html` (o `http://<NOMBRE_O_IP_ANFITRION>:3000`) en Chrome. Nunca ejecute dos instancias apuntando simultáneamente a `siged.sqlite` sobre SMB.
+4. Para detener SIGED de forma segura (con checkpoint WAL y cierre de SQLite sin afectar otros procesos Node del equipo), ejecute **`Detener-SIGED.bat`**.
+5. Para crear un acceso directo en el Escritorio sin privilegios de administrador, ejecute **`Crear-Acceso-Directo.bat`**.
 
 ## Comandos de desarrollo y compilación
 
@@ -31,7 +35,9 @@ Para evitar corrupción de SQLite por acceso simultáneo vía SMB, ejecute `Inic
 npm install
 npm run dev          # Inicia servidor y cliente en http://localhost:3000
 npm run lint         # Verificación estricta TypeScript
-npm run build        # Compilación de producción
+npm run build        # Compilación de interfaz frontend (dist/)
+npm run build:server # Compilación del servidor Node productivo (dist-server/)
 npm run package:win  # Genera paquete portátil Windows x64 en release-win64/SIGED-Portable
 npx tsx tests/siged.test.ts
 ```
+

@@ -402,21 +402,16 @@ export interface SupervisionOverview {
   historial_envios: NotificationLogEntry[];
 }
 
-export interface DashboardSummary {
-  kpis: {
-    total_equipos: number;
-    equipos_operativos: number;
-    equipos_con_restriccion: number;
-    total_documentos_vigentes: number;
-    documentos_en_revision: number;
-    cumplimiento_checklist_pct: number;
-    reglas_pendientes_validacion: number;
-    actividades_vencidas: number;
-    actividades_proximas_30d: number;
-    plantillas_protegidas: number;
-  };
-  alertas_activas: ScheduledActivity[];
-  ultimos_eventos: AuditLogEntry[];
-  distribucion_areas: Array<{ area: string; total: number; operativos: number }>;
-  umbrales_alerta_dias: number[];
+export interface SystemHealthStatus {
+  ok: boolean;
+  app: string;
+  version: string;
+  pid: number;
+  hostname: string;
+  port: number;
+  urls: string[];
+  repositorio_activo: string;
+  total_equipos: number;
+  iniciado_en: string;
 }
+

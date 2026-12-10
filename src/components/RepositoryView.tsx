@@ -117,13 +117,17 @@ export function RepositoryView({
   async function handleLocalBackup() {
     setBackingUp(true);
     try {
-      const res = await apiRequest<{ jsonFileName: string; sqliteFileName: string }>(
-        '/repository/backup',
-        { method: 'POST' }
-      );
+      const res = await apiRequest<{
+        jsonFileName: string;
+        sqliteFileName: string;
+        paqueteDirName?: string | null;
+        totalArchivosDocumentales?: number;
+      }>('/repository/backup', { method: 'POST' });
       await onRefresh();
       onNotify(
-        `Instantánea guardada en 07_RESPALDOS (${res.jsonFileName} y ${res.sqliteFileName}).`
+        res.paqueteDirName
+          ? `Respaldo íntegro guardado en 07_RESPALDOS/${res.paqueteDirName} (${res.sqliteFileName} + ${res.totalArchivosDocumentales ?? 0} archivo(s) documentales).`
+          : `Instantánea guardada en 07_RESPALDOS (${res.jsonFileName} y ${res.sqliteFileName}).`
       );
     } catch (err) {
       onNotify(err instanceof Error ? err.message : 'Error al generar respaldo local.', 'error');

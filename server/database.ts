@@ -1,5 +1,4 @@
 import Database from 'better-sqlite3';
-import crypto from 'crypto';
 import fs from 'fs';
 import type {
   ActivityStatus,
@@ -39,22 +38,6 @@ import {
 
 let dbInstance: Database.Database | null = null;
 
-export function hashPassword(password: string): string {
-  const salt = crypto.randomBytes(16).toString('hex');
-  const derived = crypto.scryptSync(password, salt, 64).toString('hex');
-  return `scrypt$${salt}$${derived}`;
-}
-
-export function verifyPassword(password: string, storedHash: string): boolean {
-  const parts = storedHash.split('$');
-  if (parts.length !== 3 || parts[0] !== 'scrypt') return false;
-  const [, salt, keyHex] = parts;
-  const derived = crypto.scryptSync(password, salt, 64);
-  const storedBuf = Buffer.from(keyHex, 'hex');
-  if (derived.length !== storedBuf.length) return false;
-  return crypto.timingSafeEqual(derived, storedBuf);
-}
-
 export function suggestIdentificationForm(categoria: EquipmentCategory, area: string): string {
   if (area.toLowerCase().includes('logística') || area.toLowerCase().includes('muestreo')) {
     return 'E000023 — Registro de Equipos Logística y Muestreo';
@@ -73,6 +56,7 @@ export function getDb(): Database.Database {
   ensureStorageDirectories();
   const db = new Database(STORAGE_PATHS.dbFile);
   db.pragma('journal_mode = WAL');
+  db.pragma('busy_timeout = 5000');
   db.pragma('foreign_keys = ON');
   initSchema(db);
   runNonDestructiveMigrations(db);
@@ -81,19 +65,22 @@ export function getDb(): Database.Database {
   return db;
 }
 
+export function closeDb(): void {
+  if (!dbInstance) return;
+  try {
+    dbInstance.pragma('wal_checkpoint(TRUNCATE)');
+  } catch {
+    // Ignorar error de checkpoint si la conexión ya estaba cerrándose
+  }
+  try {
+    dbInstance.close();
+  } finally {
+    dbInstance = null;
+  }
+}
+
 function initSchema(db: Database.Database): void {
   db.exec(`
-    CREATE TABLE IF NOT EXISTS users (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      nombre TEXT NOT NULL,
-      email TEXT NOT NULL UNIQUE,
-      password_hash TEXT,
-      rol TEXT NOT NULL CHECK(rol IN ('Administrador', 'Coordinador de área', 'Revisor documental', 'Usuario')),
-      area TEXT NOT NULL DEFAULT 'General',
-      activo INTEGER NOT NULL DEFAULT 1,
-      creado_en TEXT NOT NULL DEFAULT (datetime('now'))
-    );
-
     CREATE TABLE IF NOT EXISTS areas (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       nombre TEXT NOT NULL UNIQUE,

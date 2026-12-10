@@ -1,21 +1,22 @@
 import 'dotenv/config';
 import express, { type NextFunction, type Request, type Response } from 'express';
 import fs from 'fs';
+import type http from 'http';
 import multer from 'multer';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { createServer as createViteServer } from 'vite';
 import { z } from 'zod';
 import type {
-  DashboardSummary,
   DocumentType,
   Equipment,
   EquipmentCategory,
   MatrixValidationStatus,
+  SystemHealthStatus,
   TemplateFieldDefinition,
 } from './src/shared/types.js';
 import {
   clearDemoData,
+  closeDb,
   computeEquipmentDocumentarySummary,
   defaultAntecedentsForActivity,
   generateEquipmentChecklistFromMatrix,
@@ -39,6 +40,8 @@ import {
 } from './server/docxEngine.js';
 import {
   ALLOWED_EXTENSIONS,
+  buildNetworkLauncherHtml,
+  getLanNetworkInfo,
   getMimeFromExtension,
   resolveConfinedPath,
   resolveStoredFilePath,
@@ -159,79 +162,45 @@ const activityCompleteSchema = z.object({
   programar_siguiente_ciclo: z.boolean().optional().default(false),
 });
 
-function createApiRouter(): express.Router {
+const SERVER_STARTED_AT = new Date().toISOString();
+
+function createApiRouter(options: { port: number; onShutdownRequest?: () => void }): express.Router {
   const router = express.Router();
   router.use(attachWindowsOperator);
 
-  // ---------------- DASHBOARD SUMMARY (REAL DATA ONLY) ----------------
-  router.get('/dashboard', (_req: Request, res: Response) => {
+  // ---------------- HEALTHCHECK & PORTABLE RUNTIME INFO ----------------
+  router.get('/health', (_req: Request, res: Response) => {
     const db = getDb();
     const settings = getSettings(db);
-    const equipments = db.prepare('SELECT * FROM equipment WHERE es_demo = 0').all() as Equipment[];
-    const docsVigentes = (
-      db.prepare('SELECT COUNT(*) as c FROM documents WHERE es_vigente = 1 AND es_demo = 0').get() as { c: number }
-    ).c;
-    const docsEnRevision = (
-      db
-        .prepare(
-          "SELECT COUNT(*) as c FROM documents WHERE es_vigente = 1 AND es_demo = 0 AND estado_revision IN ('Pendiente', 'Recibido', 'En revisión')"
-        )
-        .get() as { c: number }
-    ).c;
-
-    const checklistStats = db
-      .prepare(`
-        SELECT
-          SUM(CASE WHEN c.aplicabilidad = 'Obligatorio' THEN 1 ELSE 0 END) AS total_obligatorios,
-          SUM(CASE WHEN c.aplicabilidad = 'Obligatorio' AND c.estado_documental = 'Validado' THEN 1 ELSE 0 END) AS validados_obligatorios,
-          SUM(CASE WHEN c.regla_validada = 0 THEN 1 ELSE 0 END) AS reglas_pendientes
-        FROM checklist_items c
-        JOIN equipment e ON e.id = c.equipo_id
-        WHERE e.es_demo = 0
-      `)
-      .get() as { total_obligatorios: number; validados_obligatorios: number; reglas_pendientes: number };
-
-    const activities = hydrateActivities(db, 'WHERE e.es_demo = 0 AND a.es_demo = 0');
-    const vencidas = activities.filter((a) => a.estado === 'Programada' && a.dias_restantes < 0);
-    const proximas30 = activities.filter(
-      (a) => a.estado === 'Programada' && a.dias_restantes >= 0 && a.dias_restantes <= 30
-    );
-    const alertasActivas = activities
-      .filter((a) => a.estado === 'Programada' && a.dias_restantes <= Math.max(...settings.umbrales_alerta_dias, 30))
-      .slice(0, 10);
-
-    const templatesCount = (db.prepare('SELECT COUNT(*) as c FROM word_templates WHERE activo = 1').get() as { c: number }).c;
-    const areaMap = new Map<string, { area: string; total: number; operativos: number }>();
-    for (const eq of equipments) {
-      const cur = areaMap.get(eq.area) || { area: eq.area, total: 0, operativos: 0 };
-      cur.total += 1;
-      if (eq.estado_operativo === 'Operativo') cur.operativos += 1;
-      areaMap.set(eq.area, cur);
-    }
-
-    const totalObl = checklistStats.total_obligatorios || 0;
-    const valObl = checklistStats.validados_obligatorios || 0;
-
-    const summary: DashboardSummary = {
-      kpis: {
-        total_equipos: equipments.length,
-        equipos_operativos: equipments.filter((e) => e.estado_operativo === 'Operativo').length,
-        equipos_con_restriccion: equipments.filter((e) => e.estado_operativo !== 'Operativo').length,
-        total_documentos_vigentes: docsVigentes,
-        documentos_en_revision: docsEnRevision,
-        cumplimiento_checklist_pct: totalObl > 0 ? Math.round((valObl / totalObl) * 100) : 0,
-        reglas_pendientes_validacion: checklistStats.reglas_pendientes || 0,
-        actividades_vencidas: vencidas.length,
-        actividades_proximas_30d: proximas30.length,
-        plantillas_protegidas: templatesCount,
-      },
-      alertas_activas: alertasActivas,
-      ultimos_eventos: hydrateAuditLog(db, 8),
-      distribucion_areas: Array.from(areaMap.values()).sort((a, b) => b.total - a.total),
-      umbrales_alerta_dias: settings.umbrales_alerta_dias,
+    const totalEquipos = (db.prepare('SELECT COUNT(*) as c FROM equipment WHERE es_demo = 0').get() as { c: number }).c;
+    const lan = getLanNetworkInfo(options.port);
+    const payload: SystemHealthStatus = {
+      ok: true,
+      app: 'SIGED ANAM',
+      version: settings.version_sistema,
+      pid: process.pid,
+      hostname: lan.hostname,
+      port: options.port,
+      urls: lan.urls,
+      repositorio_activo: STORAGE_PATHS.root,
+      total_equipos: totalEquipos,
+      iniciado_en: SERVER_STARTED_AT,
     };
+    res.json(payload);
+  });
 
-    res.json(summary);
+  // ---------------- CONTROLLED LOCAL SHUTDOWN (LOOPBACK ONLY) ----------------
+  router.post('/system/shutdown', (req: Request, res: Response) => {
+    const remote = req.socket.remoteAddress || req.ip || '';
+    const isLoopback = remote === '127.0.0.1' || remote === '::1' || remote === '::ffff:127.0.0.1';
+    if (!isLoopback) {
+      res.status(403).json({ error: 'El apagado controlado solo se permite desde el equipo anfitrión.' });
+      return;
+    }
+    res.json({ ok: true, message: 'Deteniendo SIGED y ejecutando cierre limpio de SQLite...' });
+    if (options.onShutdownRequest) {
+      setTimeout(() => options.onShutdownRequest?.(), 150);
+    }
   });
 
   // ---------------- CATALOGS ----------------
@@ -1911,20 +1880,20 @@ function createApiRouter(): express.Router {
     }
   });
 
-  router.post('/repository/backup', (req: OperatorRequest, res: Response) => {
+  router.post('/repository/backup', async (req: OperatorRequest, res: Response) => {
     const db = getDb();
     const actor = req.operatorName || 'Operador Windows Local';
     const snapshot = buildSnapshotPayload(db, actor);
     const jsonText = JSON.stringify(snapshot, null, 2);
-    const written = writeRepositoryBackupFiles(jsonText);
+    const written = await writeRepositoryBackupFiles(db, jsonText, { includeDocuments: true });
 
     recordAudit(db, {
       usuario: actor,
       rol_usuario: 'Operador Windows',
       operacion: 'Respaldo completo en 07_RESPALDOS',
       entidad: 'Respaldo',
-      elemento_afectado: written.jsonFileName,
-      detalle: `Respaldo guardado en 07_RESPALDOS (${written.jsonFileName} y ${written.sqliteFileName}).`,
+      elemento_afectado: written.paqueteDirName || written.jsonFileName,
+      detalle: `Respaldo consistente vía SQLite Backup API (${written.sqliteFileName}, ${written.jsonFileName} y ${written.totalArchivosDocumentales} archivo(s) documentales).`,
     });
 
     res.json(written);
@@ -2142,13 +2111,51 @@ function buildSnapshotPayload(db: ReturnType<typeof getDb>, actor: string) {
 }
 
 async function startServer(): Promise<void> {
-  getDb();
-
+  const db = getDb();
+  const PORT = Number(process.env.PORT || 3000);
+  const HOST = process.env.HOST?.trim() || '0.0.0.0';
   const app = express();
   app.disable('x-powered-by');
   app.use(express.json({ limit: '5mb' }));
 
-  app.use('/api', createApiRouter());
+  let httpServer: http.Server | null = null;
+  let shuttingDown = false;
+  let supervisionInterval: NodeJS.Timeout | null = null;
+
+  const gracefulShutdown = (reason: string) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    console.log(`[SIGED] Cierre limpio iniciado (${reason})...`);
+    if (supervisionInterval) {
+      clearInterval(supervisionInterval);
+      supervisionInterval = null;
+    }
+    const forceTimer = setTimeout(() => {
+      closeDb();
+      process.exit(0);
+    }, 3000);
+
+    if (httpServer) {
+      httpServer.close(() => {
+        clearTimeout(forceTimer);
+        closeDb();
+        console.log('[SIGED] Servidor y base de datos SQLite cerrados correctamente.');
+        process.exit(0);
+      });
+    } else {
+      clearTimeout(forceTimer);
+      closeDb();
+      process.exit(0);
+    }
+  };
+
+  app.use(
+    '/api',
+    createApiRouter({
+      port: PORT,
+      onShutdownRequest: () => gracefulShutdown('solicitud local Detener-SIGED'),
+    })
+  );
 
   app.use((err: unknown, req: Request, res: Response, next: NextFunction) => {
     if (req.path.startsWith('/api')) {
@@ -2161,6 +2168,7 @@ async function startServer(): Promise<void> {
 
   const isProd = process.env.NODE_ENV === 'production';
   if (!isProd) {
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa',
@@ -2168,32 +2176,59 @@ async function startServer(): Promise<void> {
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(__dirname, 'dist');
-    app.use(express.static(distDir));
+    const fallbackDist = fs.existsSync(distDir) ? distDir : path.resolve(__dirname, '..', 'dist');
+    app.use(express.static(fallbackDist));
     app.get('*', (_req, res) => {
-      res.sendFile(path.join(distDir, 'index.html'));
+      res.sendFile(path.join(fallbackDist, 'index.html'));
     });
   }
 
-  const PORT = Number(process.env.PORT || 3000);
-  app.listen(PORT, '0.0.0.0', () => {
-    console.log(`[SIGED] Servidor operativo en http://0.0.0.0:${PORT} (repositorio en ${STORAGE_PATHS.root})`);
+  httpServer = app.listen(PORT, HOST, () => {
+    const lan = getLanNetworkInfo(PORT);
+    console.log(`[SIGED] Servidor operativo en http://${HOST}:${PORT} (repositorio en ${STORAGE_PATHS.root})`);
+    console.log(`[SIGED] URLs de acceso: ${lan.urls.join(' | ')}`);
+
+    // Update portable Abrir-SIGED.html launcher if present or configured
+    const htmlTarget =
+      process.env.SIGED_LAUNCHER_HTML?.trim() ||
+      (fs.existsSync(path.resolve(__dirname, '..', 'Abrir-SIGED.html'))
+        ? path.resolve(__dirname, '..', 'Abrir-SIGED.html')
+        : '');
+    if (htmlTarget) {
+      try {
+        const version = getSettings(db).version_sistema;
+        const html = buildNetworkLauncherHtml({
+          version,
+          port: PORT,
+          hostname: lan.hostname,
+          ipv4: lan.ipv4,
+          repositorio: STORAGE_PATHS.root,
+        });
+        fs.writeFileSync(htmlTarget, html, 'utf-8');
+      } catch {
+        // No bloquear el arranque si la carpeta es de solo lectura para ese archivo
+      }
+    }
   });
 
+  process.on('SIGINT', () => gracefulShutdown('SIGINT'));
+  process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
+
   // Optional scheduled supervision check (disabled by default: supervision_habilitada = false)
-  setInterval(async () => {
+  supervisionInterval = setInterval(async () => {
     try {
-      const db = getDb();
-      const settings = getSettings(db);
+      const currentDb = getDb();
+      const settings = getSettings(currentDb);
       if (!settings.supervision_habilitada) return;
       const now = new Date();
       const hhmm = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
       if (hhmm < settings.supervision_hora_diaria) return;
       const today = now.toISOString().slice(0, 10);
-      const alreadyRanToday = db
+      const alreadyRanToday = currentDb
         .prepare('SELECT id FROM notification_logs WHERE fecha_corte = ? LIMIT 1')
         .get(today);
       if (!alreadyRanToday) {
-        await runDailySupervisionCycle(db, {
+        await runDailySupervisionCycle(currentDb, {
           triggeredBy: 'Servicio Automático Diario (Servidor)',
           todayIso: today,
         });
@@ -2206,5 +2241,6 @@ async function startServer(): Promise<void> {
 
 startServer().catch((err) => {
   console.error('[SIGED] Error crítico al iniciar el servidor:', err);
+  closeDb();
   process.exit(1);
 });

@@ -1,3 +1,4 @@
+import type Database from 'better-sqlite3';
 import crypto from 'crypto';
 import fs from 'fs';
 import os from 'os';
@@ -345,10 +346,28 @@ export function saveProgramFile(
   };
 }
 
-export function writeRepositoryBackupFiles(snapshotJson: string): {
+function countFilesRecursive(dirPath: string): number {
+  if (!fs.existsSync(dirPath)) return 0;
+  let total = 0;
+  for (const entry of fs.readdirSync(dirPath, { withFileTypes: true })) {
+    const full = path.join(dirPath, entry.name);
+    if (entry.isDirectory()) total += countFilesRecursive(full);
+    else if (entry.isFile()) total += 1;
+  }
+  return total;
+}
+
+export async function writeRepositoryBackupFiles(
+  db: Database.Database,
+  snapshotJson: string,
+  options: { includeDocuments?: boolean } = { includeDocuments: true }
+): Promise<{
   jsonFileName: string;
   sqliteFileName: string;
-} {
+  paqueteDirName: string | null;
+  sqliteSha256: string | null;
+  totalArchivosDocumentales: number;
+}> {
   ensureStorageDirectories();
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
   const jsonFileName = `SIGED_Respaldo_${stamp}.json`;
@@ -357,12 +376,145 @@ export function writeRepositoryBackupFiles(snapshotJson: string): {
   const jsonPath = resolveConfinedPath(STORAGE_PATHS.respaldosDir, jsonFileName);
   fs.writeFileSync(jsonPath, snapshotJson, 'utf-8');
 
-  if (fs.existsSync(STORAGE_PATHS.dbFile)) {
-    const sqlitePath = resolveConfinedPath(STORAGE_PATHS.respaldosDir, sqliteFileName);
-    fs.copyFileSync(STORAGE_PATHS.dbFile, sqlitePath);
+  const sqlitePath = resolveConfinedPath(STORAGE_PATHS.respaldosDir, sqliteFileName);
+  await db.backup(sqlitePath);
+  const sqliteSha256 = fs.existsSync(sqlitePath) ? sha256File(sqlitePath) : null;
+
+  let paqueteDirName: string | null = null;
+  let totalArchivosDocumentales = 0;
+
+  if (options.includeDocuments !== false) {
+    paqueteDirName = `SIGED_Paquete_${stamp}`;
+    const pkgDir = resolveConfinedPath(STORAGE_PATHS.respaldosDir, paqueteDirName);
+    fs.mkdirSync(pkgDir, { recursive: true });
+    fs.copyFileSync(jsonPath, path.join(pkgDir, jsonFileName));
+    if (fs.existsSync(sqlitePath)) {
+      fs.copyFileSync(sqlitePath, path.join(pkgDir, sqliteFileName));
+    }
+
+    const docFolders: Array<[string, string]> = [
+      ['01_EQUIPOS', STORAGE_PATHS.equiposDir],
+      ['02_PLANTILLAS', STORAGE_PATHS.plantillasDir],
+      ['03_DOCUMENTOS_GENERADOS', STORAGE_PATHS.generadosDir],
+      ['04_PROGRAMAS', STORAGE_PATHS.programasDir],
+    ];
+    for (const [folderName, srcDir] of docFolders) {
+      if (fs.existsSync(srcDir)) {
+        const destDir = path.join(pkgDir, folderName);
+        fs.cpSync(srcDir, destDir, { recursive: true, force: true });
+        totalArchivosDocumentales += countFilesRecursive(destDir);
+      }
+    }
+
+    const manifest = {
+      generado_en: new Date().toISOString(),
+      archivo_sqlite: sqliteFileName,
+      sha256_sqlite: sqliteSha256,
+      archivo_metadatos: jsonFileName,
+      archivos_documentales_respaldados: totalArchivosDocumentales,
+      instruccion_restauracion:
+        'Para restaurar, detenga SIGED (Detener-SIGED.bat), reemplace 05_BASE_DATOS/siged.sqlite (eliminando -wal y -shm antiguos) y las carpetas 01_EQUIPOS..04_PROGRAMAS desde este paquete.',
+    };
+    fs.writeFileSync(
+      path.join(pkgDir, 'MANIFIESTO_RESPALDO.json'),
+      JSON.stringify(manifest, null, 2),
+      'utf-8'
+    );
   }
 
-  return { jsonFileName, sqliteFileName };
+  return {
+    jsonFileName,
+    sqliteFileName,
+    paqueteDirName,
+    sqliteSha256,
+    totalArchivosDocumentales,
+  };
+}
+
+export function getLanNetworkInfo(port: number): {
+  hostname: string;
+  ipv4: string[];
+  urls: string[];
+} {
+  const hostname = os.hostname() || 'localhost';
+  const interfaces = os.networkInterfaces();
+  const ipv4: string[] = [];
+  for (const entries of Object.values(interfaces)) {
+    if (!entries) continue;
+    for (const info of entries) {
+      if (info.family === 'IPv4' && !info.internal) {
+        ipv4.push(info.address);
+      }
+    }
+  }
+  const urls = [`http://localhost:${port}`];
+  if (hostname && hostname !== 'localhost') {
+    urls.push(`http://${hostname}:${port}`);
+  }
+  for (const ip of ipv4) {
+    urls.push(`http://${ip}:${port}`);
+  }
+  return { hostname, ipv4, urls: Array.from(new Set(urls)) };
+}
+
+export function buildNetworkLauncherHtml(params: {
+  version: string;
+  port: number;
+  hostname: string;
+  ipv4: string[];
+  repositorio: string;
+}): string {
+  const primaryLanUrl =
+    params.ipv4[0]
+      ? `http://${params.ipv4[0]}:${params.port}`
+      : params.hostname
+        ? `http://${params.hostname}:${params.port}`
+        : `http://localhost:${params.port}`;
+  const hostUrl = params.hostname ? `http://${params.hostname}:${params.port}` : primaryLanUrl;
+
+  return `<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Abrir SIGED ANAM (${params.version})</title>
+    <style>
+      body { font-family: "Segoe UI", Arial, sans-serif; background: #f8fafc; color: #0f172a; margin: 0; padding: 32px; }
+      .card { max-width: 720px; margin: 0 auto; background: #fff; border: 1px solid #cbd5e1; border-radius: 10px; padding: 28px; box-shadow: 0 2px 8px rgba(15,23,42,.05); }
+      h1 { font-size: 20px; margin: 0 0 8px; }
+      p { font-size: 14px; color: #475569; line-height: 1.5; }
+      .box { background: #f1f5f9; border: 1px solid #cbd5e1; border-radius: 8px; padding: 14px 16px; margin: 16px 0; }
+      .url { font-family: Consolas, monospace; font-size: 15px; font-weight: 700; color: #1d4ed8; word-break: break-all; }
+      .btn { display: inline-block; background: #1d4ed8; color: #fff; text-decoration: none; padding: 10px 18px; border-radius: 6px; font-size: 14px; font-weight: 600; margin-right: 10px; margin-top: 8px; }
+      .btn-sec { background: #fff; color: #0f172a; border: 1px solid #cbd5e1; }
+      ul { font-size: 13px; color: #334155; padding-left: 20px; line-height: 1.6; }
+      code { font-family: Consolas, monospace; background: #e2e8f0; padding: 1px 5px; border-radius: 4px; }
+    </style>
+  </head>
+  <body>
+    <div class="card">
+      <h1>SIGED ANAM — Acceso al Gestor Documental de Equipos</h1>
+      <p>Versión <strong>${params.version}</strong> · Anfitrión registrado: <code>${params.hostname}</code></p>
+      <div class="box">
+        <div><strong>Acceso en el mismo computador donde se inició SIGED:</strong></div>
+        <div class="url">http://localhost:${params.port}</div>
+        <a class="btn" href="http://localhost:${params.port}">Abrir en este equipo</a>
+      </div>
+      <div class="box">
+        <div><strong>Acceso desde otro computador del laboratorio (red interna ANAM):</strong></div>
+        <div class="url">${hostUrl}${params.ipv4[0] ? ` &nbsp;|&nbsp; ${primaryLanUrl}` : ''}</div>
+        <a class="btn btn-sec" href="${hostUrl}">Conectar por nombre de equipo</a>
+        ${params.ipv4[0] ? `<a class="btn btn-sec" href="${primaryLanUrl}">Conectar por IP (${params.ipv4[0]})</a>` : ''}
+      </div>
+      <ul>
+        <li>Antes de conectarse desde otro PC, asegúrese de que el equipo anfitrión haya ejecutado <code>Iniciar-SIGED.bat</code>.</li>
+        <li>Si otro computador de la red no logra abrir el enlace, solicite a TI habilitar el puerto entrante <code>${params.port}/TCP</code> en el Firewall de Windows del equipo anfitrión.</li>
+        <li>Carpeta de datos activa: <code>${params.repositorio}</code></li>
+      </ul>
+    </div>
+  </body>
+</html>
+`;
 }
 
 export function getMimeFromExtension(ext: string): string {

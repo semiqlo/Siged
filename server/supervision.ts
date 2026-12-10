@@ -30,23 +30,12 @@ function resolveAlertWindow(daysRemaining: number, thresholds: number[]): string
   return `${maxThreshold} días antes`;
 }
 
-function buildRecipientResolver(db: Database.Database, fallbackEmail: string) {
-  const users = db
-    .prepare('SELECT nombre, email, rol, area FROM users WHERE activo = 1')
-    .all() as Array<{ nombre: string; email: string; rol: string; area: string }>;
-
-  return (responsableNombre: string, explicitEmail: string | undefined, area: string): string => {
+function buildRecipientResolver(fallbackEmail: string) {
+  return (explicitEmail: string | undefined): string => {
     if (explicitEmail && explicitEmail.includes('@')) {
       return explicitEmail.trim().toLowerCase();
     }
-    const cleanName = responsableNombre.trim().toLowerCase();
-    const byName = users.find((u) => u.nombre.trim().toLowerCase() === cleanName);
-    if (byName) return byName.email.toLowerCase();
-
-    const coord = users.find((u) => u.rol === 'Coordinador de área' && u.area === area);
-    if (coord) return coord.email.toLowerCase();
-
-    return fallbackEmail.trim().toLowerCase() || 'admin@laboratorio.local';
+    return fallbackEmail.trim().toLowerCase() || 'calidad@anam.local';
   };
 }
 
@@ -62,7 +51,7 @@ export function evaluateSupervisionFindings(db: Database.Database, todayIso?: st
   const todayMs = new Date(`${todayStr}T00:00:00Z`).getTime();
   const settings = getSettings(db);
   const thresholds = settings.umbrales_alerta_dias;
-  const resolveEmail = buildRecipientResolver(db, settings.supervision_destinatarios_respaldo);
+  const resolveEmail = buildRecipientResolver(settings.supervision_destinatarios_respaldo);
 
   const findings: SupervisionFinding[] = [];
 
@@ -107,7 +96,7 @@ export function evaluateSupervisionFindings(db: Database.Database, todayIso?: st
       pendiente_detectado: `Falta documento obligatorio: ${row.tipo_nombre}`,
       fecha_relevante: todayStr,
       responsable: row.responsable,
-      responsable_email: resolveEmail(row.responsable, row.responsable_email, row.area),
+      responsable_email: resolveEmail(row.responsable_email),
       accion_requerida: `Incorporar "${row.tipo_nombre}" en el expediente del equipo.`,
       ventana_alerta: 'Pendiente inmediato',
     });
@@ -161,7 +150,7 @@ export function evaluateSupervisionFindings(db: Database.Database, todayIso?: st
           : `${doc.tipo_nombre} próximo a vencer en ${daysRemaining} día(s) (${doc.titulo})`,
       fecha_relevante: doc.fecha_vencimiento.slice(0, 10),
       responsable: doc.responsable,
-      responsable_email: resolveEmail(doc.responsable, doc.responsable_email, doc.area),
+      responsable_email: resolveEmail(doc.responsable_email),
       accion_requerida:
         daysRemaining < 0
           ? 'Renovar documento/certificado vencido y actualizar expediente.'
@@ -215,7 +204,7 @@ export function evaluateSupervisionFindings(db: Database.Database, todayIso?: st
           : `${act.tipo} programada en ${diasRestantes} día(s): ${act.titulo}`,
       fecha_relevante: act.fecha_programada,
       responsable: act.responsable,
-      responsable_email: resolveEmail(act.responsable, act.responsable_email, act.area),
+      responsable_email: resolveEmail(act.responsable_email),
       accion_requerida:
         diasRestantes < 0
           ? 'Ejecutar actividad atrasada y registrar fecha real junto con certificado o informe.'
@@ -255,10 +244,6 @@ export function evaluateSupervisionFindings(db: Database.Database, todayIso?: st
     responsable_email: string;
   }>;
 
-  const reviewers = db
-    .prepare("SELECT nombre, email FROM users WHERE rol IN ('Revisor documental', 'Administrador') AND activo = 1 LIMIT 1")
-    .get() as { nombre: string; email: string } | undefined;
-
   for (const doc of pendingReviewDocs) {
     const needsSignature = doc.requiere_firma === 1 && (!doc.firmado_por || doc.firmado_por.trim() === '');
     const isApprovalOrSig = doc.estado_revision === 'En revisión' || needsSignature;
@@ -266,9 +251,8 @@ export function evaluateSupervisionFindings(db: Database.Database, todayIso?: st
       ? 'Documento pendiente de aprobación o firma'
       : 'Documento pendiente de revisión';
 
-    const targetEmail =
-      reviewers?.email || resolveEmail(doc.responsable, doc.responsable_email, doc.area);
-    const targetName = reviewers?.nombre || doc.responsable;
+    const targetEmail = resolveEmail(doc.responsable_email);
+    const targetName = doc.responsable;
 
     findings.push({
       clave_dedup: `doc-rev:${doc.id}:${doc.estado_revision}:${needsSignature ? 'sig' : 'nosig'}`,

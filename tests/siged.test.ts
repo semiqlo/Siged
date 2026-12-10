@@ -11,6 +11,7 @@ process.env.SIGED_DATA_DIR = tmpDir;
 async function runTests() {
   const {
     clearDemoData,
+    closeDb,
     computeEquipmentDocumentarySummary,
     generateEquipmentChecklistFromMatrix,
     getDb,
@@ -24,6 +25,7 @@ async function runTests() {
     loadDemoData,
     suggestIdentificationForm,
   } = await import('../server/database.js');
+  const { default: Database } = await import('better-sqlite3');
   const { generateDocumentFromMasterTemplate } = await import('../server/docxEngine.js');
   const {
     resolveConfinedPath,
@@ -56,6 +58,11 @@ async function runTests() {
 
   const settings = getSettings(db);
   assert.equal(settings.supervision_habilitada, false, 'El envío diario automático debe iniciar deshabilitado por defecto.');
+
+  const usersTable = db
+    .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='users'")
+    .get();
+  assert.equal(usersTable, undefined, 'Una instalación nueva no debe crear tabla users ni requerir login.');
 
   // 2. Complete 35+ EPA000018 annexes & Master Applicability Matrix
   const docTypes = db.prepare('SELECT id, codigo FROM document_types WHERE activo = 1').all() as Array<{
@@ -285,11 +292,31 @@ async function runTests() {
     'La planilla Excel generada debe contener el código del equipo sin perder su estructura.'
   );
 
-  // 8. Repository backup in 07_RESPALDOS & Immutable audit_log triggers
-  const backupWritten = writeRepositoryBackupFiles(JSON.stringify({ ok: true }));
+  // 8. Repository backup in 07_RESPALDOS (SQLite Online Backup API) & Immutable audit_log triggers
+  const backupWritten = await writeRepositoryBackupFiles(db, JSON.stringify({ ok: true }), {
+    includeDocuments: true,
+  });
   assert.ok(
     fs.existsSync(path.join(STORAGE_PATHS.respaldosDir, backupWritten.jsonFileName)),
     'El respaldo JSON debe escribirse en 07_RESPALDOS.'
+  );
+  const backedUpSqlitePath = path.join(STORAGE_PATHS.respaldosDir, backupWritten.sqliteFileName);
+  assert.ok(fs.existsSync(backedUpSqlitePath), 'El respaldo SQLite consistente debe existir en 07_RESPALDOS.');
+  assert.ok(backupWritten.paqueteDirName, 'Debe generarse carpeta de respaldo completo con documentos.');
+  assert.ok(
+    fs.existsSync(path.join(STORAGE_PATHS.respaldosDir, backupWritten.paqueteDirName, 'MANIFIESTO_RESPALDO.json')),
+    'Debe existir el manifiesto de respaldo.'
+  );
+
+  const verifyBackupDb = new Database(backedUpSqlitePath, { readonly: true });
+  const backedEq = verifyBackupDb
+    .prepare("SELECT codigo_interno FROM equipment WHERE codigo_interno = 'ANAM-BAL-001'")
+    .get() as { codigo_interno: string } | undefined;
+  verifyBackupDb.close();
+  assert.equal(
+    backedEq?.codigo_interno,
+    'ANAM-BAL-001',
+    'El archivo SQLite respaldado en caliente debe contener los datos reales sin depender de -wal externo.'
   );
 
   const auditRow = db.prepare('SELECT id FROM audit_log LIMIT 1').get() as { id: number };
@@ -301,8 +328,8 @@ async function runTests() {
     db.prepare("UPDATE audit_log SET detalle = 'alterado' WHERE id = ?").run(auditRow.id);
   }, 'El trigger debe impedir modificar registros de auditoría.');
 
-  console.log('[SIGED TESTS] Todas las pruebas ANAM (35 anexos EPA000018, matriz selectiva, relaciones, Word/Excel, carpetas y auditoría) pasaron correctamente.');
-  db.close();
+  console.log('[SIGED TESTS] Todas las pruebas ANAM (35 anexos EPA000018, matriz selectiva, relaciones, Word/Excel, respaldo SQLite API, carpetas y auditoría) pasaron correctamente.');
+  closeDb();
   fs.rmSync(tmpDir, { recursive: true, force: true });
 }
 
