@@ -1,6 +1,7 @@
 # Registro de Cambios (Changelog) — SIGED
 
 ## [Sin publicar] — Auditoría de estabilidad y validación documental
+- **Verificación portable SQLite**: Corregida la consulta de la prueba aislada Windows que insertaba `"ok"` como identificador SQL en vez de usar un valor parametrizado; la ejecución completa del workflow debe confirmarlo.
 - **Instalación reproducible**: Sincronizado `package-lock.json` con `package.json`; `npm ci` fallaba por dependencias opcionales multiplataforma ausentes del lock.
 - **CI Windows x64**: Se propone fijar el runner a Windows Server 2022 y Visual Studio 2022. El último flujo publicado falló durante `npm ci`: node-gyp detectó la instalación VS 18 como versión `undefined` y no pudo compilar `better-sqlite3`. El nuevo workflow aún requiere ejecución en GitHub Actions.
 - **Matriz de aplicabilidad**: Las reglas precargadas ahora se conservan como pendientes e inactivas hasta cotejarse con las copias controladas de EPA000018 Rev. 26 y anexos. Las instalaciones existentes no tienen sus estados almacenados sobrescritos; las reglas y checklists históricos sin referencia de fuente se proyectan como pendientes y no generan requisitos nuevos.
